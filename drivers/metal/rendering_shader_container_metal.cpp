@@ -320,6 +320,10 @@ MetalDeviceProfile::MinimumRequirements RenderingShaderContainerMetal::inspect_s
 	return reqs;
 }
 
+// Elements reserved for a runtime-sized array in an argument buffer (NVIDIA's path tracer
+// addresses up to 128000 bindless textures).
+static constexpr uint32_t METAL_UNBOUNDED_ARRAY_LENGTH = 131072;
+
 bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_shader) {
 	using namespace spirv_cross;
 	using spirv_cross::CompilerMSL;
@@ -461,7 +465,12 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 
 				RDC::UniformType type = RDC::UniformType(uniform.type);
 				uint32_t binding_stride = 1; // If this is an array, stride will be the length of the array.
-				if (uniform.length > 1) {
+				if (uniform.unbounded) {
+					// A runtime-sized array (bindless textures): Metal argument buffers need a fixed size,
+					// which SPIRV-Cross takes from the binding's count.
+					binding_stride = METAL_UNBOUNDED_ARRAY_LENGTH;
+					found->array_length = METAL_UNBOUNDED_ARRAY_LENGTH;
+				} else if (uniform.length > 1) {
 					switch (type) {
 						case RDC::UNIFORM_TYPE_UNIFORM_BUFFER_DYNAMIC:
 						case RDC::UNIFORM_TYPE_STORAGE_BUFFER_DYNAMIC:
