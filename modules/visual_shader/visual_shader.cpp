@@ -1381,45 +1381,11 @@ static const char *type_string[VisualShader::TYPE_MAX] = {
 	"texture_blit",
 };
 
-<<<<<<< ours
 void VisualShader::_resource_path_changed() {
 	const String path = get_path();
 	for (int i = 0; i < TYPE_MAX; i++) {
 		graph[i]->set_path(path.is_empty() ? String() : path + "::graph_" + type_string[i], true);
 	}
-=======
-// Billboard render modes indexed by the "modes/billboard" dropdown value.
-static const char *billboard_render_modes[] = { "", "billboard", "billboard_y", "billboard_particles" };
-
-static int billboard_render_mode_index(const String &p_mode) {
-	for (int i = 1; i < int(std_size(billboard_render_modes)); i++) {
-		if (p_mode == billboard_render_modes[i]) {
-			return i;
-		}
-	}
-	return 0;
-}
-
-// Returns the "modes/<group>" dropdown value selecting p_mode and stores the group in r_group, or -1 for plain flags.
-static int render_mode_dropdown_index(const Vector<ShaderLanguage::ModeInfo> &p_modes, const String &p_mode, String &r_group) {
-	const int billboard_index = billboard_render_mode_index(p_mode);
-	if (billboard_index != 0) {
-		r_group = "billboard";
-		return billboard_index;
-	}
-	for (const ShaderLanguage::ModeInfo &info : p_modes) {
-		const String prefix = String(info.name) + "_";
-		if (info.options.is_empty() || !p_mode.begins_with(prefix)) {
-			continue;
-		}
-		const int option = info.options.find(StringName(p_mode.substr(prefix.length())));
-		if (option >= 0) {
-			r_group = info.name;
-			return option;
-		}
-	}
-	return -1;
->>>>>>> nvidia
 }
 
 bool VisualShader::_set(const StringName &p_name, const Variant &p_value) {
@@ -1710,410 +1676,6 @@ void VisualShader::_get_property_list(List<PropertyInfo> *p_list) const {
 					blend_mode_enums[begin] = vformat("%s:%s", option, j);
 				} else {
 					blend_mode_enums[begin] += "," + vformat("%s:%s", option, j);
-<<<<<<< ours
-=======
-				}
-			}
-
-			continue;
-		}
-
-		// The mutually exclusive billboard modes are presented as one dropdown.
-		if (billboard_render_mode_index(info.name) != 0) {
-			if (info.name == "billboard") {
-				blend_mode_enums["billboard"] = "Disabled,Enabled,Y-Billboard,Particles";
-			}
-			continue;
-		}
-
-		if (!info.options.is_empty()) {
-			const String begin = String(info.name);
-
-			for (int j = 0; j < info.options.size(); j++) {
-				const String option = String(info.options[j]).capitalize();
-
-				if (!blend_mode_enums.has(begin)) {
-					blend_mode_enums[begin] = option;
-				} else {
-					blend_mode_enums[begin] += "," + option;
-				}
-			}
-		} else {
-			toggles.insert(String(info.name));
-		}
-	}
-
-	for (const KeyValue<String, String> &E : blend_mode_enums) {
-		p_list->push_back(PropertyInfo(Variant::INT, vformat("%s/%s", PNAME("modes"), E.key), PROPERTY_HINT_ENUM, E.value));
-	}
-
-	for (const String &E : toggles) {
-		p_list->push_back(PropertyInfo(Variant::BOOL, vformat("%s/%s", PNAME("flags"), E)));
-	}
-
-	const Vector<ShaderLanguage::ModeInfo> &smodes = ShaderTypes::get_singleton()->get_stencil_modes(RSE::ShaderMode(shader_mode));
-
-	if (smodes.size() > 0) {
-		p_list->push_back(PropertyInfo(Variant::BOOL, vformat("%s/%s", PNAME("stencil"), PNAME("enabled")), PROPERTY_HINT_GROUP_ENABLE));
-		p_list->push_back(PropertyInfo(Variant::INT, vformat("%s/%s", PNAME("stencil"), PNAME("reference")), PROPERTY_HINT_RANGE, "0,255,1"));
-
-		HashMap<String, String> stencil_enums;
-		HashSet<String> stencil_toggles;
-
-		for (const ShaderLanguage::ModeInfo &info : smodes) {
-			if (!info.options.is_empty()) {
-				const String begin = String(info.name);
-
-				for (int j = 0; j < info.options.size(); j++) {
-					const String option = String(info.options[j]).capitalize();
-
-					if (!stencil_enums.has(begin)) {
-						stencil_enums[begin] = option;
-					} else {
-						stencil_enums[begin] += "," + option;
-					}
-				}
-			} else {
-				stencil_toggles.insert(String(info.name));
-			}
-		}
-
-		for (const KeyValue<String, String> &E : stencil_enums) {
-			p_list->push_back(PropertyInfo(Variant::INT, vformat("%s/%s", PNAME("stencil_modes"), E.key), PROPERTY_HINT_ENUM, E.value));
-		}
-
-		for (const String &E : stencil_toggles) {
-			p_list->push_back(PropertyInfo(Variant::BOOL, vformat("%s/%s", PNAME("stencil_flags"), E)));
-		}
-	}
-
-	for (const KeyValue<String, Varying> &E : varyings) {
-		p_list->push_back(PropertyInfo(Variant::STRING, vformat("%s/%s", "varyings", E.key), PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR));
-	}
-
-#ifdef TOOLS_ENABLED
-	if (Engine::get_singleton()->is_editor_hint()) {
-		for (const KeyValue<String, Variant> &E : preview_params) {
-			p_list->push_back(PropertyInfo(Variant::STRING, vformat("%s/%s", "preview_params", E.key), PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR));
-		}
-	}
-#endif // TOOLS_ENABLED
-
-	for (int i = 0; i < TYPE_MAX; i++) {
-		for (const KeyValue<int, Node> &E : graph[i].nodes) {
-			String prop_name = "nodes/";
-			prop_name += type_string[i];
-			prop_name += "/" + itos(E.key);
-
-			if (E.key != NODE_ID_OUTPUT) {
-				p_list->push_back(PropertyInfo(Variant::OBJECT, prop_name + "/node", PROPERTY_HINT_RESOURCE_TYPE, VisualShaderNode::get_class_static(), PROPERTY_USAGE_NO_EDITOR | PROPERTY_USAGE_ALWAYS_DUPLICATE));
-			}
-			p_list->push_back(PropertyInfo(Variant::VECTOR2, prop_name + "/position", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR));
-
-			if (Object::cast_to<VisualShaderNodeGroupBase>(E.value.node.ptr()) != nullptr) {
-				p_list->push_back(PropertyInfo(Variant::VECTOR2, prop_name + "/size", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR));
-				p_list->push_back(PropertyInfo(Variant::STRING, prop_name + "/input_ports", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR));
-				p_list->push_back(PropertyInfo(Variant::STRING, prop_name + "/output_ports", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR));
-			}
-			if (Object::cast_to<VisualShaderNodeExpression>(E.value.node.ptr()) != nullptr) {
-				p_list->push_back(PropertyInfo(Variant::STRING, prop_name + "/expression", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR));
-			}
-		}
-		p_list->push_back(PropertyInfo(Variant::PACKED_INT32_ARRAY, "nodes/" + String(type_string[i]) + "/connections", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR));
-	}
-}
-
-void VisualShader::_validate_property(PropertyInfo &p_property) const {
-	if (p_property.name == "code") {
-		p_property.usage = PROPERTY_USAGE_NONE;
-	}
-}
-
-Error VisualShader::_write_node(Type type, StringBuilder *p_global_code, StringBuilder *p_global_code_per_node, HashMap<Type, StringBuilder> *p_global_code_per_func, StringBuilder &r_code, Vector<VisualShader::DefaultTextureParam> &r_def_tex_params, const HashMap<ConnectionKey, const List<Connection>::Element *> &p_input_connections, int p_node, HashSet<int> &r_processed, bool p_for_preview, HashSet<StringName> &r_classes) const {
-	const Ref<VisualShaderNode> vsnode = graph[type].nodes[p_node].node;
-
-	if (vsnode->is_disabled()) {
-		r_code += "// " + vsnode->get_caption() + ":" + itos(p_node) + "\n";
-		r_code += "	// Node is disabled and code is not generated.\n";
-		return OK;
-	}
-
-	//check inputs recursively first
-	int input_count = vsnode->get_input_port_count();
-	for (int i = 0; i < input_count; i++) {
-		ConnectionKey ck;
-		ck.node = p_node;
-		ck.port = i;
-
-		if (p_input_connections.has(ck)) {
-			int from_node = p_input_connections[ck]->get().from_node;
-			if (r_processed.has(from_node)) {
-				continue;
-			}
-
-			Error err = _write_node(type, p_global_code, p_global_code_per_node, p_global_code_per_func, r_code, r_def_tex_params, p_input_connections, from_node, r_processed, p_for_preview, r_classes);
-			if (err) {
-				return err;
-			}
-		}
-	}
-
-	// then this node
-
-	Vector<VisualShader::DefaultTextureParam> params = vsnode->get_default_texture_parameters(type, p_node);
-	for (int i = 0; i < params.size(); i++) {
-		r_def_tex_params.push_back(params[i]);
-	}
-
-	Ref<VisualShaderNodeInput> input = vsnode;
-	bool skip_global = input.is_valid() && p_for_preview;
-
-	if (!skip_global) {
-		Ref<VisualShaderNodeParameter> parameter = vsnode;
-		if (parameter.is_null() || !parameter->is_global_code_generated()) {
-			if (p_global_code) {
-				*p_global_code += vsnode->generate_global(get_mode(), type, p_node);
-			}
-		}
-
-		String class_name = vsnode->get_class_name();
-		if (class_name == "VisualShaderNodeCustom") {
-			class_name = vsnode->get_script_instance()->get_script()->get_path();
-		}
-		if (!r_classes.has(class_name)) {
-			if (p_global_code_per_node) {
-				*p_global_code_per_node += vsnode->generate_global_per_node(get_mode(), p_node);
-			}
-			for (int i = 0; i < TYPE_MAX; i++) {
-				if (p_global_code_per_func) {
-					(*p_global_code_per_func)[Type(i)] += vsnode->generate_global_per_func(get_mode(), Type(i), p_node);
-				}
-			}
-			r_classes.insert(class_name);
-		}
-	}
-
-	if (!vsnode->is_code_generated()) { // just generate globals and ignore locals
-		r_processed.insert(p_node);
-		return OK;
-	}
-
-	String node_name = "// " + vsnode->get_caption() + ":" + itos(p_node) + "\n";
-	String node_code;
-	Vector<String> input_vars;
-
-	input_vars.resize(vsnode->get_input_port_count());
-	String *inputs = input_vars.ptrw();
-
-	for (int i = 0; i < input_count; i++) {
-		ConnectionKey ck;
-		ck.node = p_node;
-		ck.port = i;
-
-		if (p_input_connections.has(ck)) {
-			//connected to something, use that output
-			int from_node = p_input_connections[ck]->get().from_node;
-
-			if (graph[type].nodes[from_node].node->is_disabled()) {
-				continue;
-			}
-
-			int from_port = p_input_connections[ck]->get().from_port;
-
-			VisualShaderNode::PortType in_type = vsnode->get_input_port_type(i);
-			VisualShaderNode::PortType out_type = graph[type].nodes[from_node].node->get_output_port_type(from_port);
-
-			String src_var = "n_out" + itos(from_node) + "p" + itos(from_port);
-
-			if (in_type == VisualShaderNode::PORT_TYPE_SAMPLER && out_type == VisualShaderNode::PORT_TYPE_SAMPLER) {
-				Ref<VisualShaderNode> ref = graph[type].nodes[from_node].node;
-				// FIXME: This needs to be refactored at some point.
-				if (ref->has_method("get_input_real_name")) {
-					inputs[i] = ref->call("get_input_real_name");
-				} else if (ref->has_method("get_parameter_name")) {
-					inputs[i] = ref->call("get_parameter_name");
-				} else {
-					Ref<VisualShaderNodeReroute> reroute = graph[type].nodes[from_node].node;
-					if (reroute.is_valid()) {
-						inputs[i] = get_reroute_parameter_name(type, from_node);
-					} else {
-						inputs[i] = "";
-					}
-				}
-			} else if (in_type == out_type) {
-				inputs[i] = src_var;
-			} else {
-				switch (in_type) {
-					case VisualShaderNode::PORT_TYPE_SCALAR: {
-						switch (out_type) {
-							case VisualShaderNode::PORT_TYPE_SCALAR_INT: {
-								inputs[i] = "float(" + src_var + ")";
-							} break;
-							case VisualShaderNode::PORT_TYPE_SCALAR_UINT: {
-								inputs[i] = "float(" + src_var + ")";
-							} break;
-							case VisualShaderNode::PORT_TYPE_BOOLEAN: {
-								inputs[i] = "(" + src_var + " ? 1.0 : 0.0)";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_2D: {
-								inputs[i] = src_var + ".x";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_3D: {
-								inputs[i] = src_var + ".x";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_4D: {
-								inputs[i] = src_var + ".x";
-							} break;
-							default:
-								break;
-						}
-					} break;
-					case VisualShaderNode::PORT_TYPE_SCALAR_INT: {
-						switch (out_type) {
-							case VisualShaderNode::PORT_TYPE_SCALAR: {
-								inputs[i] = "int(" + src_var + ")";
-							} break;
-							case VisualShaderNode::PORT_TYPE_SCALAR_UINT: {
-								inputs[i] = "int(" + src_var + ")";
-							} break;
-							case VisualShaderNode::PORT_TYPE_BOOLEAN: {
-								inputs[i] = "(" + src_var + " ? 1 : 0)";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_2D: {
-								inputs[i] = "int(" + src_var + ".x)";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_3D: {
-								inputs[i] = "int(" + src_var + ".x)";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_4D: {
-								inputs[i] = "int(" + src_var + ".x)";
-							} break;
-							default:
-								break;
-						}
-					} break;
-					case VisualShaderNode::PORT_TYPE_SCALAR_UINT: {
-						switch (out_type) {
-							case VisualShaderNode::PORT_TYPE_SCALAR: {
-								inputs[i] = "uint(" + src_var + ")";
-							} break;
-							case VisualShaderNode::PORT_TYPE_SCALAR_INT: {
-								inputs[i] = "uint(" + src_var + ")";
-							} break;
-							case VisualShaderNode::PORT_TYPE_BOOLEAN: {
-								inputs[i] = "(" + src_var + " ? 1u : 0u)";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_2D: {
-								inputs[i] = "uint(" + src_var + ".x)";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_3D: {
-								inputs[i] = "uint(" + src_var + ".x)";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_4D: {
-								inputs[i] = "uint(" + src_var + ".x)";
-							} break;
-							default:
-								break;
-						}
-					} break;
-					case VisualShaderNode::PORT_TYPE_BOOLEAN: {
-						switch (out_type) {
-							case VisualShaderNode::PORT_TYPE_SCALAR: {
-								inputs[i] = src_var + " > 0.0 ? true : false";
-							} break;
-							case VisualShaderNode::PORT_TYPE_SCALAR_INT: {
-								inputs[i] = src_var + " > 0 ? true : false";
-							} break;
-							case VisualShaderNode::PORT_TYPE_SCALAR_UINT: {
-								inputs[i] = src_var + " > 0u ? true : false";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_2D: {
-								inputs[i] = "all(bvec2(" + src_var + "))";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_3D: {
-								inputs[i] = "all(bvec3(" + src_var + "))";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_4D: {
-								inputs[i] = "all(bvec4(" + src_var + "))";
-							} break;
-							default:
-								break;
-						}
-					} break;
-					case VisualShaderNode::PORT_TYPE_VECTOR_2D: {
-						switch (out_type) {
-							case VisualShaderNode::PORT_TYPE_SCALAR: {
-								inputs[i] = "vec2(" + src_var + ")";
-							} break;
-							case VisualShaderNode::PORT_TYPE_SCALAR_INT: {
-								inputs[i] = "vec2(float(" + src_var + "))";
-							} break;
-							case VisualShaderNode::PORT_TYPE_SCALAR_UINT: {
-								inputs[i] = "vec2(float(" + src_var + "))";
-							} break;
-							case VisualShaderNode::PORT_TYPE_BOOLEAN: {
-								inputs[i] = "vec2(" + src_var + " ? 1.0 : 0.0)";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_3D:
-							case VisualShaderNode::PORT_TYPE_VECTOR_4D: {
-								inputs[i] = "vec2(" + src_var + ".xy)";
-							} break;
-							default:
-								break;
-						}
-					} break;
-
-					case VisualShaderNode::PORT_TYPE_VECTOR_3D: {
-						switch (out_type) {
-							case VisualShaderNode::PORT_TYPE_SCALAR: {
-								inputs[i] = "vec3(" + src_var + ")";
-							} break;
-							case VisualShaderNode::PORT_TYPE_SCALAR_INT: {
-								inputs[i] = "vec3(float(" + src_var + "))";
-							} break;
-							case VisualShaderNode::PORT_TYPE_SCALAR_UINT: {
-								inputs[i] = "vec3(float(" + src_var + "))";
-							} break;
-							case VisualShaderNode::PORT_TYPE_BOOLEAN: {
-								inputs[i] = "vec3(" + src_var + " ? 1.0 : 0.0)";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_2D: {
-								inputs[i] = "vec3(" + src_var + ", 0.0)";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_4D: {
-								inputs[i] = "vec3(" + src_var + ".xyz)";
-							} break;
-							default:
-								break;
-						}
-					} break;
-					case VisualShaderNode::PORT_TYPE_VECTOR_4D: {
-						switch (out_type) {
-							case VisualShaderNode::PORT_TYPE_SCALAR: {
-								inputs[i] = "vec4(" + src_var + ")";
-							} break;
-							case VisualShaderNode::PORT_TYPE_SCALAR_INT: {
-								inputs[i] = "vec4(float(" + src_var + "))";
-							} break;
-							case VisualShaderNode::PORT_TYPE_SCALAR_UINT: {
-								inputs[i] = "vec4(float(" + src_var + "))";
-							} break;
-							case VisualShaderNode::PORT_TYPE_BOOLEAN: {
-								inputs[i] = "vec4(" + src_var + " ? 1.0 : 0.0)";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_2D: {
-								inputs[i] = "vec4(" + src_var + ", 0.0, 0.0)";
-							} break;
-							case VisualShaderNode::PORT_TYPE_VECTOR_3D: {
-								inputs[i] = "vec4(" + src_var + ", 0.0)";
-							} break;
-							default:
-								break;
-						}
-					} break;
-					default:
-						break;
->>>>>>> nvidia
 				}
 			}
 
@@ -2255,66 +1817,6 @@ bool VisualShader::_has_func_name(RSE::ShaderMode p_mode, const String &p_func_n
 	return true;
 }
 
-bool VisualShader::_is_node_reaching_output_port(Type p_type, int p_node, const String &p_output_port_name) const {
-	const Ref<VisualShaderNode> output_node = graph[p_type].nodes.has(NODE_ID_OUTPUT) ? graph[p_type].nodes[NODE_ID_OUTPUT].node : Ref<VisualShaderNode>();
-	if (output_node.is_null()) {
-		return false;
-	}
-	HashSet<int> visited;
-	LocalVector<int> pending;
-	pending.push_back(p_node);
-	while (!pending.is_empty()) {
-		const int current = pending[pending.size() - 1];
-		pending.remove_at(pending.size() - 1);
-		if (visited.has(current)) {
-			continue;
-		}
-		visited.insert(current);
-		for (const Connection &connection : graph[p_type].connections) {
-			if (connection.from_node != current) {
-				continue;
-			}
-			if (connection.to_node == NODE_ID_OUTPUT) {
-				if (output_node->get_input_port_name(connection.to_port) == p_output_port_name) {
-					return true;
-				}
-			} else {
-				pending.push_back(connection.to_node);
-			}
-		}
-	}
-	return false;
-}
-
-void VisualShader::_apply_node_render_modes(HashMap<String, int> &r_modes, HashSet<StringName> &r_flags) const {
-	if (shader_mode != Shader::MODE_SPATIAL) {
-		return;
-	}
-	const Vector<ShaderLanguage::ModeInfo> &rmodes = ShaderTypes::get_singleton()->get_modes(RSE::ShaderMode(shader_mode));
-	for (const KeyValue<int, Node> &E : graph[TYPE_VERTEX].nodes) {
-		if (E.key == NODE_ID_OUTPUT || E.value.node.is_null()) {
-			continue;
-		}
-		const Vector<StringName> node_modes = E.value.node->get_render_modes(shader_mode, TYPE_VERTEX);
-		if (node_modes.is_empty() || !_is_node_reaching_output_port(TYPE_VERTEX, E.key, "Model View Matrix")) {
-			continue;
-		}
-		for (const StringName &node_mode : node_modes) {
-			String group;
-			const int node_index = render_mode_dropdown_index(rmodes, node_mode, group);
-			if (node_index < 0) {
-				r_flags.insert(node_mode);
-				continue;
-			}
-			const int current_index = r_modes.has(group) ? r_modes[group] : 0;
-			if (current_index != 0 && current_index != node_index) {
-				WARN_PRINT(vformat("VisualShader: node %d requires render mode '%s', overriding the '%s' setting.", E.key, String(node_mode), group));
-			}
-			r_modes[group] = node_index;
-		}
-	}
-}
-
 void VisualShader::_update_shader() const {
 	if (!dirty.is_set()) {
 		return;
@@ -2338,10 +1840,6 @@ void VisualShader::_update_shader() const {
 	{
 		const Vector<ShaderLanguage::ModeInfo> &rmodes = ShaderTypes::get_singleton()->get_modes(RSE::ShaderMode(shader_mode));
 		Vector<String> flag_names;
-		HashMap<String, int> effective_modes(modes);
-		HashSet<StringName> effective_flags(flags);
-		_apply_node_render_modes(effective_modes, effective_flags);
-		const int billboard_index = effective_modes.has("billboard") ? effective_modes["billboard"] : 0;
 
 		// Add enum modes first.
 		for (int i = 0; i < rmodes.size(); i++) {
@@ -2350,11 +1848,7 @@ void VisualShader::_update_shader() const {
 
 			// Special handling for depth_test.
 			if (temp == "depth_test") {
-<<<<<<< ours
 				if (render_mode_flags.has("depth_test_disabled")) {
-=======
-				if (effective_flags.has("depth_test_disabled")) {
->>>>>>> nvidia
 					flag_names.push_back("depth_test_disabled");
 				} else {
 					if (!render_mode.is_empty()) {
@@ -2369,19 +1863,6 @@ void VisualShader::_update_shader() const {
 				continue;
 			}
 
-			// Special handling for the mutually exclusive billboard modes (one dropdown).
-			if (billboard_render_mode_index(temp) != 0) {
-				if (temp == "billboard" && billboard_index > 0 && billboard_index < int(std_size(billboard_render_modes))) {
-					flag_names.push_back(billboard_render_modes[billboard_index]);
-				}
-				continue;
-			}
-
-			// rt_vertex_auto and rt_blas_auto are the engine defaults; left implicit so existing shaders keep their code.
-			if ((temp == "rt_vertex" || temp == "rt_blas") && !effective_modes.has(temp)) {
-				continue;
-			}
-
 			if (!info.options.is_empty()) {
 				if (!render_mode.is_empty()) {
 					render_mode += ", ";
@@ -2389,22 +1870,13 @@ void VisualShader::_update_shader() const {
 				// Always write out a render_mode for the enumerated modes as having no render mode is not always
 				// the same as the default. i.e. for depth_draw_opaque, the render mode has to be declared for it
 				// to work properly, no render mode is an invalid option.
-<<<<<<< ours
 				if (render_modes.has(temp) && render_modes[temp] < info.options.size()) {
 					render_mode += temp + "_" + info.options[render_modes[temp]];
-=======
-				if (effective_modes.has(temp) && effective_modes[temp] < info.options.size()) {
-					render_mode += temp + "_" + info.options[effective_modes[temp]];
->>>>>>> nvidia
 				} else {
 					// Use the default.
 					render_mode += temp + "_" + info.options[0];
 				}
-<<<<<<< ours
 			} else if (render_mode_flags.has(temp)) {
-=======
-			} else if (effective_flags.has(temp)) {
->>>>>>> nvidia
 				flag_names.push_back(temp);
 			}
 		}

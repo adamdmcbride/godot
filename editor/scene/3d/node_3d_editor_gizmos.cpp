@@ -282,7 +282,6 @@ void EditorNode3DGizmo::_update_bvh() {
 	Vector3 icon_size_vector3 = Vector3(effective_icon_size, effective_icon_size, effective_icon_size);
 	AABB aabb(transform.origin - icon_size_vector3 * 100.0f, icon_size_vector3 * 200.0f);
 
-<<<<<<< ours
 	for (const Vector3 &segment_end : collision_segments) {
 		aabb.expand_to(transform.xform(segment_end));
 	}
@@ -293,10 +292,6 @@ void EditorNode3DGizmo::_update_bvh() {
 				aabb.merge_with(transform.xform(collision_mesh->get_aabb()));
 			}
 		}
-=======
-	if (collision_aabb_has_points) {
-		aabb.merge_with(transform.xform(collision_aabb));
->>>>>>> nvidia
 	}
 
 	Node3DEditor::get_singleton()->update_gizmo_bvh_node(

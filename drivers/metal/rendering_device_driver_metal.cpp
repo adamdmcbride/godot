@@ -2420,7 +2420,19 @@ RDD::AccelerationStructureID RenderingDeviceDriverMetal::blas_create(VectorView<
 	LocalVector<NS::Object *> geometries;
 	geometries.resize(p_geometries.size());
 	for (uint32_t i = 0; i < p_geometries.size(); i++) {
-		const AccelerationStructureGeometry &g = p_geometries[i];
+		const AccelerationStructureGeometry &geometry = p_geometries[i];
+		if (geometry.type == AccelerationStructureGeometry::TYPE_AABBS) {
+			const AccelerationStructureGeometry::Aabbs &a = geometry.geometry.aabbs;
+			MTL::AccelerationStructureBoundingBoxGeometryDescriptor *desc = MTL::AccelerationStructureBoundingBoxGeometryDescriptor::alloc()->init();
+			desc->setBoundingBoxBuffer(((const BufferInfo *)a.buffer.id)->buffer.get());
+			desc->setBoundingBoxBufferOffset(a.offset);
+			desc->setBoundingBoxStride(a.stride ? a.stride : 24);
+			desc->setBoundingBoxCount(a.count);
+			desc->setOpaque(geometry.flags.has_flag(ACCELERATION_STRUCTURE_GEOMETRY_OPAQUE_BIT));
+			geometries[i] = desc;
+			continue;
+		}
+		const AccelerationStructureGeometry::Triangles &g = geometry.geometry.triangles;
 		MTL::AccelerationStructureTriangleGeometryDescriptor *desc = MTL::AccelerationStructureTriangleGeometryDescriptor::alloc()->init();
 
 		const BufferInfo *vb = (const BufferInfo *)g.vertex_buffer.id;
@@ -2440,8 +2452,13 @@ RDD::AccelerationStructureID RenderingDeviceDriverMetal::blas_create(VectorView<
 		} else {
 			desc->setTriangleCount(g.vertex_count / 3);
 		}
-		desc->setOpaque(g.flags.has_flag(ACCELERATION_STRUCTURE_GEOMETRY_OPAQUE_BIT));
-		desc->setAllowDuplicateIntersectionFunctionInvocation(!g.flags.has_flag(ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT));
+		if (g.transform_buffer) {
+			// A packed column-major 4x3 (see API_TRAIT_BLAS_TRANSFORM_COLUMN_MAJOR).
+			desc->setTransformationMatrixBuffer(((const BufferInfo *)g.transform_buffer.id)->buffer.get());
+			desc->setTransformationMatrixBufferOffset(g.transform_offset);
+		}
+		desc->setOpaque(geometry.flags.has_flag(ACCELERATION_STRUCTURE_GEOMETRY_OPAQUE_BIT));
+		desc->setAllowDuplicateIntersectionFunctionInvocation(!geometry.flags.has_flag(ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT));
 		geometries[i] = desc;
 	}
 
@@ -2523,15 +2540,21 @@ bool RenderingDeviceDriverMetal::raytracing_pipeline_get_shader_group_handles(Ra
 
 // ----- COMMANDS -----
 
-<<<<<<< ours
-void RenderingDeviceDriverMetal::command_build_blas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer) {
+void RenderingDeviceDriverMetal::command_build_blas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset) {
 	MDCommandBufferBase *cmd = (MDCommandBufferBase *)(p_cmd_buffer.id);
 	AccelerationStructureInfo *info = (AccelerationStructureInfo *)p_acceleration_structure.id;
 	const BufferInfo *scratch = (const BufferInfo *)p_scratch_buffer.id;
-	cmd->build_acceleration_structure(info->acceleration_structure.get(), info->descriptor.get(), scratch->buffer.get(), 0, false);
+	cmd->build_acceleration_structure(info->acceleration_structure.get(), info->descriptor.get(), scratch->buffer.get(), p_scratch_offset, false);
 }
 
-void RenderingDeviceDriverMetal::command_build_tlas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, BufferID p_instance_buffer, uint32_t p_instance_offset, uint32_t p_instance_count) {
+void RenderingDeviceDriverMetal::command_update_blas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset) {
+	MDCommandBufferBase *cmd = (MDCommandBufferBase *)(p_cmd_buffer.id);
+	AccelerationStructureInfo *info = (AccelerationStructureInfo *)p_acceleration_structure.id;
+	const BufferInfo *scratch = (const BufferInfo *)p_scratch_buffer.id;
+	cmd->build_acceleration_structure(info->acceleration_structure.get(), info->descriptor.get(), scratch->buffer.get(), p_scratch_offset, true);
+}
+
+void RenderingDeviceDriverMetal::command_build_tlas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset, BufferID p_instance_buffer, uint32_t p_instance_offset, uint32_t p_instance_count) {
 	MDCommandBufferBase *cmd = (MDCommandBufferBase *)(p_cmd_buffer.id);
 	AccelerationStructureInfo *info = (AccelerationStructureInfo *)p_acceleration_structure.id;
 	const BufferInfo *scratch = (const BufferInfo *)p_scratch_buffer.id;
@@ -2543,19 +2566,7 @@ void RenderingDeviceDriverMetal::command_build_tlas(CommandBufferID p_cmd_buffer
 	desc->setInstanceDescriptorBufferOffset(p_instance_offset);
 	desc->setInstanceDescriptorStride(sizeof(MTL::IndirectAccelerationStructureInstanceDescriptor));
 	desc->setInstanceCount(p_instance_count);
-	cmd->build_acceleration_structure(info->acceleration_structure.get(), desc, scratch->buffer.get(), 0, false);
-=======
-void RenderingDeviceDriverMetal::command_build_blas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset) {
-	ERR_FAIL_MSG("Ray tracing is not currently supported by the Metal driver.");
-}
-
-void RenderingDeviceDriverMetal::command_update_blas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset) {
-	ERR_FAIL_MSG("Ray tracing is not currently supported by the Metal driver.");
-}
-
-void RenderingDeviceDriverMetal::command_build_tlas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset, BufferID p_instance_buffer, uint32_t p_instance_offset, uint32_t p_instance_count) {
-	ERR_FAIL_MSG("Ray tracing is not currently supported by the Metal driver.");
->>>>>>> nvidia
+	cmd->build_acceleration_structure(info->acceleration_structure.get(), desc, scratch->buffer.get(), p_scratch_offset, false);
 }
 
 void RenderingDeviceDriverMetal::command_bind_raytracing_pipeline(CommandBufferID p_cmd_buffer, RaytracingPipelineID p_pipeline) {

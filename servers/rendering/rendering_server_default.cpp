@@ -333,9 +333,6 @@ uint64_t RenderingServerDefault::get_rendering_info(RSE::RenderingInfo p_info) {
 	return RSG::utilities->get_rendering_info(p_info);
 }
 
-<<<<<<< ours
-#ifdef RD_ENABLED
-=======
 BitField<RSE::RenderingNotReadyReason> RenderingServerDefault::get_rendering_not_ready_reasons() {
 	if (Thread::get_caller_id() != server_thread) {
 		BitField<RSE::RenderingNotReadyReason> ret;
@@ -346,7 +343,7 @@ BitField<RSE::RenderingNotReadyReason> RenderingServerDefault::get_rendering_not
 	return RSG::scene->get_not_ready_reasons();
 }
 
->>>>>>> nvidia
+#ifdef RD_ENABLED
 RenderingDeviceEnums::DeviceType RenderingServerDefault::get_video_adapter_type() const {
 	return RSG::utilities->get_video_adapter_type();
 }

@@ -563,10 +563,6 @@ public:
 		}
 	}
 
-<<<<<<< ours
-	_FORCE_INLINE_ uint32_t num_materials() const {
-		return material_owner.get_rid_count();
-=======
 	_FORCE_INLINE_ uint16_t material_get_rt_invalidation_counter(RID p_material) const {
 		Material *material = material_owner.get_or_null(p_material);
 		if (!material) {
@@ -602,7 +598,10 @@ public:
 		Material *material = material_owner.get_or_null(p_material);
 		return material && material->shader && material->shader->data &&
 				material->shader->data->requires_custom_rt_hit_group();
->>>>>>> nvidia
+	}
+
+	_FORCE_INLINE_ uint32_t num_materials() const {
+		return material_owner.get_rid_count();
 	}
 };
 

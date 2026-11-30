@@ -348,13 +348,10 @@ private:
 
 		HashMap<RID, Texture> textures;
 		bool dirty = true;
-<<<<<<< ours
 		bool draw_dirty = false;
-=======
 		bool resident = false; // False: textures are tracked but the atlas is kept at minimum size.
 		bool used = true; // Set by rect lookups, consumed by update_decal_atlas().
 		uint64_t last_used_usec = 0;
->>>>>>> nvidia
 		int mipmaps = 5;
 
 		RID texture;

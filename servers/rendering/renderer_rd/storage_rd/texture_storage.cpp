@@ -3982,11 +3982,8 @@ void TextureStorage::update_decal_atlas() {
 	}
 
 	decal_atlas.dirty = false;
-<<<<<<< ours
 	decal_atlas.draw_dirty = false;
-=======
 	const bool has_textures = resident && decal_atlas.textures.size();
->>>>>>> nvidia
 
 	if (decal_atlas.texture.is_valid()) {
 		RD::get_singleton()->free_rid(decal_atlas.texture);

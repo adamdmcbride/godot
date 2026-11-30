@@ -2601,12 +2601,6 @@ void Node3DEditor::_notification(int p_what) {
 			}
 		} break;
 
-		case NOTIFICATION_VISIBILITY_CHANGED: {
-			if (is_visible_in_tree() && is_any_view_gizmos_enabled()) {
-				update_all_gizmos();
-			}
-		} break;
-
 		case NOTIFICATION_THEME_CHANGED: {
 			_update_theme();
 			_update_gizmos_menu_theme();
@@ -2619,6 +2613,9 @@ void Node3DEditor::_notification(int p_what) {
 				set_process(true);
 				set_physics_process(true);
 				refresh_dirty_gizmos();
+				if (is_any_view_gizmos_enabled()) {
+					update_all_gizmos();
+				}
 			} else {
 				set_process(false);
 				set_physics_process(false);
@@ -3031,10 +3028,7 @@ void Node3DEditor::_register_all_gizmos() {
 	add_gizmo_plugin(Ref<ShapeCast3DGizmoPlugin>(memnew(ShapeCast3DGizmoPlugin)));
 	add_gizmo_plugin(Ref<SpringArm3DGizmoPlugin>(memnew(SpringArm3DGizmoPlugin)));
 	add_gizmo_plugin(Ref<PhysicalBone3DGizmoPlugin>(memnew(PhysicalBone3DGizmoPlugin)));
-	add_gizmo_plugin(Ref<FogVolumeGizmoPlugin>(memnew(FogVolumeGizmoPlugin)));
 	add_gizmo_plugin(Ref<RTProceduralInstance3DGizmoPlugin>(memnew(RTProceduralInstance3DGizmoPlugin)));
-	add_gizmo_plugin(Ref<TwoBoneIK3DGizmoPlugin>(memnew(TwoBoneIK3DGizmoPlugin)));
-	add_gizmo_plugin(Ref<ChainIK3DGizmoPlugin>(memnew(ChainIK3DGizmoPlugin)));
 	add_gizmo_plugin(Ref<VehicleWheel3DGizmoPlugin>(memnew(VehicleWheel3DGizmoPlugin)));
 	add_gizmo_plugin(Ref<RayCast3DGizmoPlugin>(memnew(RayCast3DGizmoPlugin)));
 }

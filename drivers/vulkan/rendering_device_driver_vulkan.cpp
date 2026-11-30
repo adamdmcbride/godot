@@ -959,11 +959,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features = {};
 		VkPhysicalDeviceSynchronization2FeaturesKHR sync_2_features = {};
 		VkPhysicalDeviceRayTracingValidationFeaturesNV raytracing_validation_features = {};
-<<<<<<< ours
-		VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features = {};
-=======
 		VkPhysicalDeviceFaultFeaturesEXT device_fault_features = {};
->>>>>>> nvidia
 
 		const bool use_1_2_features = physical_device_properties.apiVersion >= VK_API_VERSION_1_2;
 		if (use_1_2_features) {
@@ -1072,17 +1068,10 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			next_features = &sync_2_features;
 		}
 
-<<<<<<< ours
-		if (enabled_device_extension_names.has(VK_KHR_RAY_QUERY_EXTENSION_NAME)) {
-			ray_query_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
-			ray_query_features.pNext = next_features;
-			next_features = &ray_query_features;
-=======
 		if (enabled_device_extension_names.has(VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) {
 			device_fault_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
 			device_fault_features.pNext = next_features;
 			next_features = &device_fault_features;
->>>>>>> nvidia
 		}
 
 		VkPhysicalDeviceFeatures2 device_features_2 = {};
@@ -1183,10 +1172,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		if (enabled_device_extension_names.has(VK_KHR_RAY_QUERY_EXTENSION_NAME)) {
 			ray_query_support = ray_query_features.rayQuery;
 		}
-<<<<<<< ours
-=======
 		shader_capabilities.shader_device_clock_is_supported = shader_clock_features.shaderDeviceClock;
->>>>>>> nvidia
 	}
 
 	if (functions.GetPhysicalDeviceProperties2 != nullptr) {
@@ -1569,14 +1555,6 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		print_line("Vulkan: NVIDIA ray tracing validation enabled; messages are printed as Vulkan validation errors, annotated with the acceleration structures they reference.");
 	} else if (Engine::get_singleton()->is_raytracing_validation_enabled()) {
 		WARN_PRINT("Vulkan: --raytracing-validation was requested, but the driver doesn't expose VK_NV_ray_tracing_validation.");
-	}
-
-	VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features = {};
-	if (ray_query_support) {
-		ray_query_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
-		ray_query_features.pNext = create_info_next;
-		ray_query_features.rayQuery = ray_query_support;
-		create_info_next = &ray_query_features;
 	}
 
 	VkPhysicalDeviceVulkan11Features vulkan_1_1_features = {};
@@ -6729,11 +6707,7 @@ void RenderingDeviceDriverVulkan::acceleration_structure_instance_write(uint8_t 
 
 	if (p_instance.blas) {
 		const AccelerationStructureInfo *blas_info = (const AccelerationStructureInfo *)p_instance.blas.id;
-<<<<<<< ours
-		vk_instance.accelerationStructureReference = buffer_get_device_address(blas_info->buffer);
-=======
 		vk_instance->accelerationStructureReference = blas_info->cached_device_address;
->>>>>>> nvidia
 	} else {
 		vk_instance.accelerationStructureReference = 0;
 	}
@@ -8037,15 +8011,12 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 #else
 			return context_driver->is_colorspace_supported();
 #endif // defined(WINDOWS_ENABLED)
-<<<<<<< ours
 		case SUPPORTS_GPU_MAPPABLE_BUFFER:
 			return device_local_host_visible_host_coherent_memory_support;
-=======
 		case SUPPORTS_SHADER_DEVICE_CLOCK:
 			return shader_capabilities.shader_device_clock_is_supported;
 		case SUPPORTS_VERTEX_PIPELINE_STORES:
 			return physical_device_features.vertexPipelineStoresAndAtomics;
->>>>>>> nvidia
 		default:
 			return false;
 	}

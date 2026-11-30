@@ -794,7 +794,13 @@ public:
 	RD_SETGET_SUB2(uint32_t, geometry, aabbs, count, aabb_count)
 
 protected:
-	static void _bind_methods() {
+	static void _bind_methods();
+};
+
+VARIANT_ENUM_CAST(RDAccelerationStructureGeometry::Type);
+
+// Defined after the enum cast, which binding the Type property needs.
+inline void RDAccelerationStructureGeometry::_bind_methods() {
 		RD_BIND(Variant::INT, RDAccelerationStructureGeometry, geometry_type);
 		RD_BIND(Variant::INT, RDAccelerationStructureGeometry, flags);
 
@@ -814,10 +820,8 @@ protected:
 
 		BIND_ENUM_CONSTANT(TYPE_TRIANGLES);
 		BIND_ENUM_CONSTANT(TYPE_AABBS);
-	}
-};
+}
 
-VARIANT_ENUM_CAST(RDAccelerationStructureGeometry::Type);
 
 class RDAccelerationStructureInstance : public RefCounted {
 	GDCLASS(RDAccelerationStructureInstance, RefCounted)

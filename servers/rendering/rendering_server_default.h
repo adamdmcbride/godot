@@ -1199,11 +1199,8 @@ public:
 #endif
 
 	virtual uint64_t get_rendering_info(RSE::RenderingInfo p_info) override;
-<<<<<<< ours
-#ifdef RD_ENABLED
-=======
 	virtual BitField<RSE::RenderingNotReadyReason> get_rendering_not_ready_reasons() override;
->>>>>>> nvidia
+#ifdef RD_ENABLED
 	virtual RenderingDeviceEnums::DeviceType get_video_adapter_type() const override;
 #endif
 

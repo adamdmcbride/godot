@@ -69,10 +69,11 @@ RTSunShadow::RTSunShadow() {
 		empty_vertices = rd->vertex_buffer_create(bytes.size(), bytes, RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
 		RD::AccelerationStructureGeometry geom;
 		geom.flags = RD::ACCELERATION_STRUCTURE_GEOMETRY_OPAQUE_BIT;
-		geom.vertex_buffer = empty_vertices;
-		geom.vertex_stride = 12;
-		geom.vertex_count = 3;
-		geom.vertex_format = RD::DATA_FORMAT_R32G32B32_SFLOAT;
+		geom.geometry.triangles = {};
+		geom.geometry.triangles.vertex_buffer = empty_vertices;
+		geom.geometry.triangles.vertex_stride = 12;
+		geom.geometry.triangles.vertex_count = 3;
+		geom.geometry.triangles.vertex_format = RD::DATA_FORMAT_R32G32B32_SFLOAT;
 		empty_blas = rd->blas_create({ &geom, 1 }, RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT);
 		rd->blas_build(empty_blas);
 		tlas_capacity = 1024;
@@ -136,13 +137,14 @@ RID RTSunShadow::get_surface_blas(void *p_surface, Transform3D &r_decompress) {
 	if (!e) {
 		RD::AccelerationStructureGeometry geom;
 		geom.flags = RD::ACCELERATION_STRUCTURE_GEOMETRY_OPAQUE_BIT;
-		geom.vertex_buffer = g.vertex_buffer;
-		geom.vertex_stride = g.vertex_stride;
-		geom.vertex_count = g.vertex_count;
-		geom.vertex_format = g.vertex_format;
+		geom.geometry.triangles = {};
+		geom.geometry.triangles.vertex_buffer = g.vertex_buffer;
+		geom.geometry.triangles.vertex_stride = g.vertex_stride;
+		geom.geometry.triangles.vertex_count = g.vertex_count;
+		geom.geometry.triangles.vertex_format = g.vertex_format;
 		if (g.index_buffer.is_valid() && g.index_count >= 3) {
-			geom.index_buffer = g.index_buffer;
-			geom.index_count = g.index_count - g.index_count % 3;
+			geom.geometry.triangles.index_buffer = g.index_buffer;
+			geom.geometry.triangles.index_count = g.index_count - g.index_count % 3;
 		} else if (g.vertex_count % 3 != 0) {
 			stats.skipped_surfaces++;
 			return RID();

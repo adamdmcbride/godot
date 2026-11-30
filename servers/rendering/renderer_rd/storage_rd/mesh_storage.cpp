@@ -2241,10 +2241,6 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 		multimesh->buffer_set = true;
 	}
 
-<<<<<<< ours
-	if (rt_keep_multimesh_transforms && !multimesh->data_cache.size()) {
-		multimesh->rt_cache = p_buffer; // Copy on write: shares the caller's data.
-=======
 	// rendering/pathtracing/multimesh_cache_cpu_transforms: keep a CPU mirror of the
 	// transform buffer so the path tracer never needs a GPU->CPU readback.
 	// Trade-off: CPU memory usage doubles for every MultiMesh that calls set_buffer().
@@ -2268,7 +2264,10 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 		multimesh->previous_data_cache_dirty_regions = memnew_arr(bool, region_count);
 		memset(multimesh->previous_data_cache_dirty_regions, 0, region_count * sizeof(bool));
 		multimesh->previous_data_cache_dirty_region_count = 0;
->>>>>>> nvidia
+	}
+
+	if (rt_keep_multimesh_transforms && !multimesh->data_cache.size()) {
+		multimesh->rt_cache = p_buffer; // Copy on write: shares the caller's data.
 	}
 
 	if (multimesh->data_cache.size()) {

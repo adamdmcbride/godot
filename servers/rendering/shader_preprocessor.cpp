@@ -1363,9 +1363,12 @@ void ShaderPreprocessor::_prepare_state(ShaderPreprocessor::State &rp_state, con
 		insert_builtin_define("RENDERER_MOBILE", _MKSTR(1), rp_state);
 		insert_builtin_define("RENDERER_FORWARD_PLUS", _MKSTR(2), rp_state);
 	}
+
+	for (const Pair<String, String> &def : custom_defines) {
+		insert_builtin_define(def.first, def.second, rp_state);
+	}
 }
 
-<<<<<<< ours
 Error ShaderPreprocessor::preprocess(const String &p_code, const String &p_filename, String &r_result, HashSet<Ref<ShaderInclude>> *r_includes) {
 	State pp_state;
 	_prepare_state(pp_state, p_filename, false);
@@ -1381,12 +1384,6 @@ Error ShaderPreprocessor::preprocess(const String &p_code, const String &p_filen
 Error ShaderPreprocessor::preprocess_for_editor(const String &p_code, const String &p_filename, String &r_result, String *r_error_text, List<FilePosition> *r_error_position, List<Region> *r_regions, List<EditorLanguage::CompletionOption> *r_completion_options, List<EditorLanguage::CompletionOption> *r_completion_defines, IncludeCompletionFunction p_include_completion_func) {
 	State pp_state;
 	_prepare_state(pp_state, p_filename, r_regions != nullptr);
-=======
-	for (const Pair<String, String> &def : custom_defines) {
-		insert_builtin_define(def.first, def.second, pp_state);
-	}
-
->>>>>>> nvidia
 	Error err = preprocess(&pp_state, p_code, r_result);
 
 	if (err != OK) {

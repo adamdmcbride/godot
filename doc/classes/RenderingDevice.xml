@@ -2865,19 +2865,16 @@
 		<constant name="SUPPORTS_HDR_OUTPUT" value="13" enum="Features">
 			Support for high dynamic range (HDR) output.
 		</constant>
-<<<<<<< ours
 		<constant name="SUPPORTS_RASTERIZATION_RATE_MAP" value="14" enum="Features">
 			Support for rasterization rate maps. The current implementation targets Metal on Apple platforms. This allows for foveated rendering, which is used by the visionOS XR module.
 		</constant>
 		<constant name="SUPPORTS_RAY_QUERY_HARDWARE" value="16" enum="Features">
 			Ray queries run on dedicated ray-tracing hardware (Metal: Apple9 GPUs, M3 and A17 Pro and later). Where [constant SUPPORTS_RAY_QUERY] is true and this is false, ray queries run on the shader cores.
-=======
-		<constant name="SUPPORTS_SHADER_DEVICE_CLOCK" value="14" enum="Features">
+		<constant name="SUPPORTS_SHADER_DEVICE_CLOCK" value="17" enum="Features">
 			Support for a device-wide shader clock. On Vulkan, requires [code]VK_KHR_shader_clock[/code] and its [code]shaderDeviceClock[/code] feature. Clock ticks are coherent across ray tracing calls and shader invocation reordering, but their period is implementation-dependent.
 		</constant>
-		<constant name="SUPPORTS_VERTEX_PIPELINE_STORES" value="15" enum="Features">
+		<constant name="SUPPORTS_VERTEX_PIPELINE_STORES" value="18" enum="Features">
 			Support for storage buffer writes from vertex shaders. On Vulkan, requires the [code]vertexPipelineStoresAndAtomics[/code] feature.
->>>>>>> nvidia
 		</constant>
 		<constant name="LIMIT_MAX_BOUND_UNIFORM_SETS" value="0" enum="Limit">
 			Maximum number of uniform sets that can be bound at a given time.

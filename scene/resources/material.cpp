@@ -1283,137 +1283,6 @@ void vertex() {)";
 )";
 	}
 
-<<<<<<< ours
-	switch (billboard_mode) {
-		case BILLBOARD_DISABLED: {
-		} break;
-		case BILLBOARD_ENABLED: {
-			// `MAIN_CAM_INV_VIEW_MATRIX` is inverse of the camera, even on shadow passes.
-			// This ensures the billboard faces the camera when casting shadows.
-			code += R"(
-	// Billboard Mode: Enabled
-	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(
-			MAIN_CAM_INV_VIEW_MATRIX[0],
-			MAIN_CAM_INV_VIEW_MATRIX[1],
-			MAIN_CAM_INV_VIEW_MATRIX[2],
-			MODEL_MATRIX[3]);
-)";
-			if (flags[FLAG_BILLBOARD_KEEP_SCALE]) {
-				code += R"(
-	// Billboard Keep Scale: Enabled
-	MODELVIEW_MATRIX = MODELVIEW_MATRIX * mat4(
-			vec4(length(MODEL_MATRIX[0].xyz), 0.0, 0.0, 0.0),
-			vec4(0.0, length(MODEL_MATRIX[1].xyz), 0.0, 0.0),
-			vec4(0.0, 0.0, length(MODEL_MATRIX[2].xyz), 0.0),
-			vec4(0.0, 0.0, 0.0, 1.0));
-)";
-			}
-			code += "	MODELVIEW_NORMAL_MATRIX = mat3(MODELVIEW_MATRIX);\n";
-		} break;
-		case BILLBOARD_FIXED_Y: {
-			// `MAIN_CAM_INV_VIEW_MATRIX` is inverse of the camera, even on shadow passes.
-			// This ensures the billboard faces the camera when casting shadows.
-			code += R"(
-	// Billboard Mode: Y-Billboard
-	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(
-			vec4(normalize(cross(vec3(0.0, 1.0, 0.0), MAIN_CAM_INV_VIEW_MATRIX[2].xyz)), 0.0),
-			vec4(0.0, 1.0, 0.0, 0.0),
-			vec4(normalize(cross(MAIN_CAM_INV_VIEW_MATRIX[0].xyz, vec3(0.0, 1.0, 0.0))), 0.0),
-			MODEL_MATRIX[3]);
-)";
-			if (flags[FLAG_BILLBOARD_KEEP_SCALE]) {
-				code += R"(
-	// Billboard Keep Scale: Enabled
-	MODELVIEW_MATRIX = MODELVIEW_MATRIX * mat4(
-			vec4(length(MODEL_MATRIX[0].xyz), 0.0, 0.0, 0.0),
-			vec4(0.0, length(MODEL_MATRIX[1].xyz), 0.0, 0.0),
-			vec4(0.0, 0.0, length(MODEL_MATRIX[2].xyz), 0.0),
-			vec4(0.0, 0.0, 0.0, 1.0));
-)";
-			}
-			code += "	MODELVIEW_NORMAL_MATRIX = mat3(MODELVIEW_MATRIX);\n";
-		} break;
-		case BILLBOARD_PARTICLES: {
-			// Make billboard and rotated by rotation.
-			code += R"(
-	// Billboard Mode: Particles
-	mat4 mat_world = mat4(
-			normalize(INV_VIEW_MATRIX[0]),
-			normalize(INV_VIEW_MATRIX[1]),
-			normalize(INV_VIEW_MATRIX[2]),
-			MODEL_MATRIX[3]);
-	mat_world = mat_world * mat4(
-			vec4(cos(INSTANCE_CUSTOM.x), -sin(INSTANCE_CUSTOM.x), 0.0, 0.0),
-			vec4(sin(INSTANCE_CUSTOM.x), cos(INSTANCE_CUSTOM.x), 0.0, 0.0),
-			vec4(0.0, 0.0, 1.0, 0.0),
-			vec4(0.0, 0.0, 0.0, 1.0));
-)";
-			// Set modelview.
-			code += "	MODELVIEW_MATRIX = VIEW_MATRIX * mat_world;\n";
-			if (flags[FLAG_BILLBOARD_KEEP_SCALE]) {
-				code += R"(
-	// Billboard Keep Scale: Enabled
-	MODELVIEW_MATRIX = MODELVIEW_MATRIX * mat4(
-			vec4(length(MODEL_MATRIX[0].xyz), 0.0, 0.0, 0.0),
-			vec4(0.0, length(MODEL_MATRIX[1].xyz), 0.0, 0.0),
-			vec4(0.0, 0.0, length(MODEL_MATRIX[2].xyz), 0.0),
-			vec4(0.0, 0.0, 0.0, 1.0));
-)";
-			}
-			// Set modelview normal.
-			code += R"(
-	MODELVIEW_NORMAL_MATRIX = mat3(MODELVIEW_MATRIX);
-)";
-		} break;
-		case BILLBOARD_MAX:
-			break; // Internal value, skip.
-	}
-
-	// Handle animation.
-	if (animation_enabled) {
-		code += R"(
-		float h_frames = float(particles_anim_h_frames);
-		float v_frames = float(particles_anim_v_frames);
-		float particle_total_frames = float(particles_anim_h_frames * particles_anim_v_frames);
-		float particle_frame = floor(INSTANCE_CUSTOM.z * float(particle_total_frames));
-		if (!particles_anim_loop) {
-			particle_frame = clamp(particle_frame, 0.0, particle_total_frames - 1.0);
-		} else {
-			particle_frame = mod(particle_frame, particle_total_frames);
-		}
-		UV /= vec2(h_frames, v_frames);
-		UV += vec2(mod(particle_frame, h_frames) / h_frames, floor((particle_frame + 0.5) / h_frames) / v_frames);
-)";
-	}
-
-	if (flags[FLAG_FIXED_SIZE]) {
-		code += R"(
-	// Fixed Size: Enabled
-	if (PROJECTION_MATRIX[3][3] != 0.0) {
-		// Orthogonal matrix; try to do about the same with viewport size.
-		float h = abs(1.0 / (2.0 * PROJECTION_MATRIX[1][1]));
-		// Consistent with vertical FOV (Keep Height).
-		float sc = (h * 2.0);
-		MODELVIEW_MATRIX[0] *= sc;
-		MODELVIEW_MATRIX[1] *= sc;
-		MODELVIEW_MATRIX[2] *= sc;
-	} else {
-		// Scale by depth.
-		float sc;
-		if (IS_MULTIVIEW) {
-			// Assuming stereo rendering.
-			// Moving in the z-plane gives the illusion of the object growing/shrinking in size.
-			// We need to take the full distance to camera to compensate.
-			sc = length((MODELVIEW_MATRIX)[3].xyz);
-		} else {
-			sc = -(MODELVIEW_MATRIX)[3].z;
-		}
-		MODELVIEW_MATRIX[0] *= sc;
-		MODELVIEW_MATRIX[1] *= sc;
-		MODELVIEW_MATRIX[2] *= sc;
-	}
-)";
-=======
 	// The billboard and fixed_size transforms come from the render modes emitted above.
 	if (billboard_mode == BILLBOARD_PARTICLES) {
 		code += R"(
@@ -1430,7 +1299,6 @@ void vertex() {)";
 	UV /= vec2(h_frames, v_frames);
 	UV += vec2(mod(particle_frame, h_frames) / h_frames, floor((particle_frame + 0.5) / h_frames) / v_frames);
 )";
->>>>>>> nvidia
 	}
 
 	if (flags[FLAG_UV1_USE_TRIPLANAR] || flags[FLAG_UV2_USE_TRIPLANAR]) {
@@ -1901,15 +1769,9 @@ void fragment() {)";
 		// Invert proximity fade direction if using inverted depth. Otherwise, the material is never visible with proximity fade enabled.
 		code += vformat(R"(
 	// Proximity Fade: Enabled
-<<<<<<< ours
-	float proximity_depth_tex = textureLod(depth_texture, SCREEN_UV, 0.0).r;
-	vec4 proximity_ndc = OUTPUT_IS_SRGB ? vec4(vec3(SCREEN_UV, proximity_depth_tex) * 2.0 - 1.0, 1.0) : vec4(SCREEN_UV * 2.0 - 1.0, proximity_depth_tex, 1.0);
-	vec4 proximity_view_pos = INV_PROJECTION_MATRIX * proximity_ndc;
-=======
 	float proximity_depth_tex = SCENE_DEPTH;
 	vec4 ndc = OUTPUT_IS_SRGB ? vec4(vec3(SCREEN_UV, proximity_depth_tex) * 2.0 - 1.0, 1.0) : vec4(SCREEN_UV * 2.0 - 1.0, proximity_depth_tex, 1.0);
 	vec4 proximity_view_pos = INV_PROJECTION_MATRIX * ndc;
->>>>>>> nvidia
 	proximity_view_pos.xyz /= proximity_view_pos.w;
 	ALPHA *= clamp(1.0 - smoothstep(proximity_view_pos.z %s proximity_fade_distance, proximity_view_pos.z, VERTEX.z), 0.0, 1.0);
 )",

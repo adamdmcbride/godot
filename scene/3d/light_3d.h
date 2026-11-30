@@ -141,13 +141,10 @@ public:
 	void set_shadow_caster_mask(uint32_t p_caster_mask);
 	uint32_t get_shadow_caster_mask() const;
 
-<<<<<<< ours
 	void set_allow_contact_shadows(bool p_enable);
 	bool get_allow_contact_shadows() const;
-=======
 	void set_shadow_renderers(BitField<RSE::ShadowRenderer> p_renderers);
 	BitField<RSE::ShadowRenderer> get_shadow_renderers() const;
->>>>>>> nvidia
 
 	void set_bake_mode(BakeMode p_mode);
 	BakeMode get_bake_mode() const;
