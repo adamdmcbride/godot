@@ -210,7 +210,7 @@ private:
 		float fade_from;
 		float fade_to;
 		uint32_t sscs_index;
-		uint32_t pad;
+		uint32_t rt_shadow; // 1 when the Forward+ ray-traced sun shadow replaces this light's cascades.
 		uint32_t bake_mode;
 		float volumetric_fog_energy;
 		float shadow_bias[4];
@@ -227,6 +227,12 @@ private:
 	};
 
 	uint32_t max_directional_lights;
+
+public:
+	// The directional light instance whose shadow is ray traced this frame (Forward+), or null.
+	RID rt_sun_light_instance;
+
+private:
 	DirectionalLightData *directional_lights = nullptr;
 	RID directional_light_buffer;
 

@@ -247,6 +247,7 @@ private:
 		uint32_t custom_data_offset_cache = 0;
 
 		Vector<float> data_cache; //used if individual setting is used
+		Vector<float> rt_cache; // Last buffer set as a whole, kept for ray-tracing structures (shares the caller's copy).
 		bool *data_cache_dirty_regions = nullptr;
 		uint32_t data_cache_dirty_region_count = 0;
 		bool *previous_data_cache_dirty_regions = nullptr;
@@ -723,6 +724,46 @@ public:
 		ERR_FAIL_NULL_V(multimesh, false);
 		return multimesh->uses_custom_data;
 	}
+
+	/* RAY TRACING (ray-traced sun shadows) */
+
+	// While set, whole-buffer MultiMesh updates keep a CPU copy for the ray-tracing structures.
+	bool rt_keep_multimesh_transforms = false;
+
+	struct RTSurfaceGeometry {
+		RID vertex_buffer;
+		uint32_t vertex_stride = 0;
+		uint32_t vertex_count = 0;
+		RD::DataFormat vertex_format = RD::DATA_FORMAT_MAX;
+		RID index_buffer;
+		uint32_t index_count = 0;
+		Transform3D decompress; // Maps stored positions to mesh space (compressed meshes).
+	};
+
+	_FORCE_INLINE_ bool mesh_surface_get_rt_geometry(void *p_surface, RTSurfaceGeometry &r_geometry) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		if (s->primitive != RSE::PRIMITIVE_TRIANGLES || s->vertex_buffer.is_null() || s->vertex_count == 0 || (s->format & RSE::ARRAY_FLAG_USE_2D_VERTICES)) {
+			return false;
+		}
+		r_geometry.vertex_buffer = s->vertex_buffer;
+		r_geometry.vertex_count = s->vertex_count;
+		// Positions come first in the vertex buffer: float3, or unorm16x4 normalized to the AABB.
+		if (s->format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) {
+			r_geometry.vertex_format = RD::DATA_FORMAT_R16G16B16A16_UNORM;
+			r_geometry.vertex_stride = 8;
+			r_geometry.decompress = Transform3D(Basis::from_scale(s->aabb.size), s->aabb.position);
+		} else {
+			r_geometry.vertex_format = RD::DATA_FORMAT_R32G32B32_SFLOAT;
+			r_geometry.vertex_stride = 12;
+			r_geometry.decompress = Transform3D();
+		}
+		r_geometry.index_buffer = s->index_buffer;
+		r_geometry.index_count = s->index_count;
+		return true;
+	}
+
+	// The 3D transforms (row-major 3x4, first 12 floats of each stride) of the instances drawn, or nullptr.
+	const float *multimesh_get_rt_transforms(RID p_multimesh, uint32_t &r_count, uint32_t &r_stride);
 
 	_FORCE_INLINE_ uint32_t multimesh_get_instances_to_draw(RID p_multimesh) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
