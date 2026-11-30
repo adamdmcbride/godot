@@ -15,11 +15,13 @@ trademark of the Godot Foundation. The code is Godot's, under its MIT licence (`
 | --- | --- | --- |
 | Texture streaming: Spread material feedback writes over several frames | material feedback writes no longer all land on one frame | godotengine/godot#125910 (closed) |
 | macOS: Fall back to Metal when Vulkan is not compiled in | a build without Vulkan starts on Metal instead of failing | godotengine/godot#125915 (closed) |
+| TextureLayeredRD, Texture3DRD: make placeholders of their own type | when the RD texture has not been set or has been cleared, the placeholder is now a 2D array, cubemap or 3D texture, as the texture is. Before, it was always a plain 2D texture, so a material using it as a global `sampler2DArray` failed with "expected: 2DArray, actual: 2D" and was not drawn | not yet offered |
 
-## Being looked into
+## Found while doing this, not Godot's
 
-- **Metal: a material with a global `sampler2DArray` fed by a compute-written
-  `Texture2DArrayRD` fails.** The errors are "Texture (binding: 1, index 0) needs to have the
-  same type as the uniform (expected: 2DArray, actual: 2D)" and `Parameter "us" is null`, with
-  fence timeouts. It is seen with GodotOceanWaves (eduardonoso/GodotOceanWaves `ca18b76`) on an
-  Apple M3 Max.
+- **GodotOceanWaves on Metal** (eduardonoso/GodotOceanWaves `ca18b76`): the add-on records its
+  wave passes (spectrum, modulate, FFT, transpose, FFT, unpack) in one compute list with one
+  barrier, so on Metal the passes overlap and read data that has not been written yet. The waves
+  come out garbage, with fence timeouts and, in a dev build, "Tracker can't have more than one
+  type of usage in the same compute list". A barrier between every dependent pass fixes it; the
+  patch is offered to the add-on, not to Godot.

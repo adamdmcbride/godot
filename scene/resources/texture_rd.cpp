@@ -168,7 +168,15 @@ bool TextureLayeredRD::has_mipmaps() const {
 RID TextureLayeredRD::get_rid() const {
 	if (texture_rid.is_null()) {
 		// We are in trouble, create something temporary.
-		texture_rid = RenderingServer::get_singleton()->texture_2d_placeholder_create();
+		// It must be layered, of this texture's own type: a shader uniform of that type that is
+		// given a plain 2D placeholder cannot make its uniform set ("expected: 2DArray, actual: 2D").
+		RSE::TextureLayeredType placeholder_type = RSE::TEXTURE_LAYERED_2D_ARRAY;
+		if (layer_type == LAYERED_TYPE_CUBEMAP) {
+			placeholder_type = RSE::TEXTURE_LAYERED_CUBEMAP;
+		} else if (layer_type == LAYERED_TYPE_CUBEMAP_ARRAY) {
+			placeholder_type = RSE::TEXTURE_LAYERED_CUBEMAP_ARRAY;
+		}
+		texture_rid = RenderingServer::get_singleton()->texture_2d_layered_placeholder_create(placeholder_type);
 	}
 
 	return texture_rid;
@@ -295,7 +303,7 @@ bool Texture3DRD::has_mipmaps() const {
 RID Texture3DRD::get_rid() const {
 	if (texture_rid.is_null()) {
 		// We are in trouble, create something temporary.
-		texture_rid = RenderingServer::get_singleton()->texture_2d_placeholder_create();
+		texture_rid = RenderingServer::get_singleton()->texture_3d_placeholder_create(); // (of its own type, as above)
 	}
 
 	return texture_rid;
