@@ -563,6 +563,18 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 						found->get_indexes(UniformData::IndexType::ARG).texture = next_arg_index(binding_stride);
 						rb.basetype = SPIRType::BaseType::Image;
 					} break;
+					case RDC::UNIFORM_TYPE_ACCELERATION_STRUCTURE: {
+						// A top-level acceleration structure for ray queries. It takes a buffer slot,
+						// or one 8-byte MTLResourceID entry in an argument buffer.
+						found->data_type = MTL::DataTypeInstanceAccelerationStructure;
+						found->usage = MTL::ResourceUsageRead;
+						found->get_indexes(UniformData::IndexType::SLOT).buffer = next_index(Buffer, binding_stride);
+						found->get_indexes(UniformData::IndexType::ARG).buffer = next_arg_index(binding_stride);
+						// SPIRV-Cross pads argument buffers only by buffer, image or sampler kind; an
+						// acceleration structure is an 8-byte entry like a buffer pointer, so it is
+						// described as one. The member itself is still emitted from the shader's type.
+						rb.basetype = SPIRType::BaseType::Void;
+					} break;
 					case RDC::UNIFORM_TYPE_MAX:
 					default:
 						CRASH_NOW_MSG("Unreachable");

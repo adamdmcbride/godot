@@ -1472,6 +1472,11 @@ RDD::UniformSetID RenderingDeviceDriverMetal::uniform_set_create(VectorView<Boun
 						ADD_USAGE(texture, ui.active_stages, ui.usage);
 					}
 				} break;
+				case UNIFORM_TYPE_ACCELERATION_STRUCTURE: {
+					const AccelerationStructureInfo *as = (const AccelerationStructureInfo *)uniform.ids[0].id;
+					*(MTL::ResourceID *)(ptr + idx.buffer) = as->acceleration_structure->gpuResourceID();
+					ADD_USAGE(as->acceleration_structure.get(), ui.active_stages, MTL::ResourceUsageRead);
+				} break;
 				case UNIFORM_TYPE_UNIFORM_BUFFER_DYNAMIC:
 				case UNIFORM_TYPE_STORAGE_BUFFER_DYNAMIC: {
 					// Encode the base GPU address (frame 0); it will be updated at bind time.
@@ -2376,25 +2381,130 @@ RDD::PipelineID RenderingDeviceDriverMetal::compute_pipeline_create(ShaderID p_s
 #pragma mark - Raytracing
 
 // ----- ACCELERATION STRUCTURE -----
+//
+// Ray queries only (SPIR-V GL_EXT_ray_query is translated to MSL intersection_query by
+// SPIRV-Cross); ray-tracing pipelines have no Metal equivalent and stay unsupported.
+// Top-level structures use indirect instance descriptors, so an instance names its
+// primitive structure by MTLResourceID, the way Vulkan uses a device address.
+
+static MTL::AccelerationStructureUsage _as_usage(BitField<RDD::AccelerationStructureFlagBits> p_flags) {
+	MTL::AccelerationStructureUsage usage = MTL::AccelerationStructureUsageNone;
+	if (p_flags.has_flag(RDD::ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT)) {
+		usage |= MTL::AccelerationStructureUsageRefit;
+	}
+	if (p_flags.has_flag(RDD::ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT)) {
+		usage |= MTL::AccelerationStructureUsagePreferFastBuild;
+	}
+	return usage;
+}
+
+RDD::AccelerationStructureID RenderingDeviceDriverMetal::_acceleration_structure_create(MTL::AccelerationStructureDescriptor *p_descriptor, bool p_top_level) {
+	MTL::AccelerationStructureSizes sizes = device->accelerationStructureSizes(p_descriptor);
+	MTL::AccelerationStructure *as = device->newAccelerationStructure(sizes.accelerationStructureSize);
+	ERR_FAIL_NULL_V_MSG(as, AccelerationStructureID(), "Metal: could not create an acceleration structure of " + itos(sizes.accelerationStructureSize) + " bytes.");
+
+	AccelerationStructureInfo *info = memnew(AccelerationStructureInfo);
+	info->acceleration_structure = NS::TransferPtr(as);
+	info->descriptor = NS::RetainPtr(p_descriptor);
+	info->scratch_size = MAX(MAX(sizes.buildScratchBufferSize, sizes.refitScratchBufferSize), (NS::UInteger)16);
+	info->top_level = p_top_level;
+
+	MutexLock lock(acceleration_structures_mutex);
+	acceleration_structures.push_back(as);
+	return AccelerationStructureID(info);
+}
 
 RDD::AccelerationStructureID RenderingDeviceDriverMetal::blas_create(VectorView<AccelerationStructureGeometry> p_geometries, BitField<AccelerationStructureFlagBits> p_flags) {
-	ERR_FAIL_V_MSG(AccelerationStructureID(), "Ray tracing is not currently supported by the Metal driver.");
+	ERR_FAIL_COND_V_MSG(!ray_query_supported, AccelerationStructureID(), "Metal: ray queries are not supported on this device.");
+
+	LocalVector<NS::Object *> geometries;
+	geometries.resize(p_geometries.size());
+	for (uint32_t i = 0; i < p_geometries.size(); i++) {
+		const AccelerationStructureGeometry &g = p_geometries[i];
+		MTL::AccelerationStructureTriangleGeometryDescriptor *desc = MTL::AccelerationStructureTriangleGeometryDescriptor::alloc()->init();
+
+		const BufferInfo *vb = (const BufferInfo *)g.vertex_buffer.id;
+		desc->setVertexBuffer(vb->buffer.get());
+		desc->setVertexBufferOffset(g.vertex_offset);
+		desc->setVertexStride(g.vertex_stride);
+		MTL::VertexFormat vf = (MTL::VertexFormat)pixel_formats->getMTLVertexFormat(g.vertex_format);
+		// MTLAttributeFormat and MTLVertexFormat share their values.
+		desc->setVertexFormat((MTL::AttributeFormat)vf);
+
+		if (g.index_buffer) {
+			const BufferInfo *ib = (const BufferInfo *)g.index_buffer.id;
+			desc->setIndexBuffer(ib->buffer.get());
+			desc->setIndexBufferOffset(g.index_offset);
+			desc->setIndexType(g.index_format == INDEX_BUFFER_FORMAT_UINT16 ? MTL::IndexTypeUInt16 : MTL::IndexTypeUInt32);
+			desc->setTriangleCount(g.index_count / 3);
+		} else {
+			desc->setTriangleCount(g.vertex_count / 3);
+		}
+		desc->setOpaque(g.flags.has_flag(ACCELERATION_STRUCTURE_GEOMETRY_OPAQUE_BIT));
+		desc->setAllowDuplicateIntersectionFunctionInvocation(!g.flags.has_flag(ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT));
+		geometries[i] = desc;
+	}
+
+	NS::SharedPtr<MTL::PrimitiveAccelerationStructureDescriptor> desc = NS::TransferPtr(MTL::PrimitiveAccelerationStructureDescriptor::alloc()->init());
+	desc->setGeometryDescriptors(NS::Array::array(geometries.ptr(), geometries.size()));
+	desc->setUsage(_as_usage(p_flags));
+	for (NS::Object *g : geometries) {
+		g->release(); // The array retains them.
+	}
+
+	return _acceleration_structure_create(desc.get(), false);
 }
 
 RDD::AccelerationStructureID RenderingDeviceDriverMetal::tlas_create(uint32_t p_max_instance_count, BitField<AccelerationStructureFlagBits> p_flags) {
-	ERR_FAIL_V_MSG(AccelerationStructureID(), "Ray tracing is not currently supported by the Metal driver.");
+	ERR_FAIL_COND_V_MSG(!ray_query_supported, AccelerationStructureID(), "Metal: ray queries are not supported on this device.");
+
+	NS::SharedPtr<MTL::InstanceAccelerationStructureDescriptor> desc = NS::TransferPtr(MTL::InstanceAccelerationStructureDescriptor::alloc()->init());
+	desc->setInstanceDescriptorType(MTL::AccelerationStructureInstanceDescriptorTypeIndirect);
+	desc->setInstanceCount(MAX(p_max_instance_count, 1u));
+	desc->setUsage(_as_usage(p_flags));
+	return _acceleration_structure_create(desc.get(), true);
 }
 
+static_assert(sizeof(MTL::IndirectAccelerationStructureInstanceDescriptor) == 72);
+
 void RenderingDeviceDriverMetal::acceleration_structure_instance_write(uint8_t *r_driver_instance, const AccelerationStructureInstance &p_instance) {
-	ERR_FAIL_MSG("Ray tracing is not currently supported by the Metal driver.");
+	MTL::IndirectAccelerationStructureInstanceDescriptor d = {};
+	const Basis &b = p_instance.transform.basis;
+	// Column-major 4x3: three basis columns, then the origin.
+	for (int c = 0; c < 3; c++) {
+		d.transformationMatrix.columns[c] = MTL::PackedFloat3(b.rows[0][c], b.rows[1][c], b.rows[2][c]);
+	}
+	d.transformationMatrix.columns[3] = MTL::PackedFloat3(p_instance.transform.origin.x, p_instance.transform.origin.y, p_instance.transform.origin.z);
+	// RD's instance flags have the same bits as MTLAccelerationStructureInstanceOptions.
+	d.options = (MTL::AccelerationStructureInstanceOptions)(uint32_t)p_instance.flags;
+	d.mask = p_instance.mask;
+	d.intersectionFunctionTableOffset = p_instance.hit_sbt_offset;
+	d.userID = p_instance.id;
+	if (p_instance.blas) {
+		const AccelerationStructureInfo *blas = (const AccelerationStructureInfo *)p_instance.blas.id;
+		d.accelerationStructureID = blas->acceleration_structure->gpuResourceID();
+	}
+	// The instance buffer may be write-combined: build on the stack, copy once.
+	memcpy(r_driver_instance, &d, sizeof(d));
 }
 
 void RenderingDeviceDriverMetal::acceleration_structure_free(RDD::AccelerationStructureID p_acceleration_structure) {
-	ERR_FAIL_MSG("Ray tracing is not currently supported by the Metal driver.");
+	AccelerationStructureInfo *info = (AccelerationStructureInfo *)p_acceleration_structure.id;
+	ERR_FAIL_NULL(info);
+	{
+		MutexLock lock(acceleration_structures_mutex);
+		int64_t idx = acceleration_structures.find(info->acceleration_structure.get());
+		if (idx >= 0) {
+			acceleration_structures.remove_at_unordered(idx);
+		}
+	}
+	memdelete(info);
 }
 
 uint32_t RenderingDeviceDriverMetal::acceleration_structure_get_scratch_size_bytes(AccelerationStructureID p_acceleration_structure) {
-	ERR_FAIL_V_MSG(0, "Ray tracing is not currently supported by the Metal driver.");
+	const AccelerationStructureInfo *info = (const AccelerationStructureInfo *)p_acceleration_structure.id;
+	ERR_FAIL_NULL_V(info, 0);
+	return info->scratch_size;
 }
 
 // ----- PIPELINE -----
@@ -2414,11 +2524,25 @@ bool RenderingDeviceDriverMetal::raytracing_pipeline_get_shader_group_handles(Ra
 // ----- COMMANDS -----
 
 void RenderingDeviceDriverMetal::command_build_blas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer) {
-	ERR_FAIL_MSG("Ray tracing is not currently supported by the Metal driver.");
+	MDCommandBufferBase *cmd = (MDCommandBufferBase *)(p_cmd_buffer.id);
+	AccelerationStructureInfo *info = (AccelerationStructureInfo *)p_acceleration_structure.id;
+	const BufferInfo *scratch = (const BufferInfo *)p_scratch_buffer.id;
+	cmd->build_acceleration_structure(info->acceleration_structure.get(), info->descriptor.get(), scratch->buffer.get(), 0, false);
 }
 
 void RenderingDeviceDriverMetal::command_build_tlas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, BufferID p_instance_buffer, uint32_t p_instance_offset, uint32_t p_instance_count) {
-	ERR_FAIL_MSG("Ray tracing is not currently supported by the Metal driver.");
+	MDCommandBufferBase *cmd = (MDCommandBufferBase *)(p_cmd_buffer.id);
+	AccelerationStructureInfo *info = (AccelerationStructureInfo *)p_acceleration_structure.id;
+	const BufferInfo *scratch = (const BufferInfo *)p_scratch_buffer.id;
+	const BufferInfo *instances = (const BufferInfo *)p_instance_buffer.id;
+
+	// The descriptor is encoded into the command when built, so changing it per build is safe.
+	MTL::InstanceAccelerationStructureDescriptor *desc = (MTL::InstanceAccelerationStructureDescriptor *)info->descriptor.get();
+	desc->setInstanceDescriptorBuffer(instances->buffer.get());
+	desc->setInstanceDescriptorBufferOffset(p_instance_offset);
+	desc->setInstanceDescriptorStride(sizeof(MTL::IndirectAccelerationStructureInstanceDescriptor));
+	desc->setInstanceCount(p_instance_count);
+	cmd->build_acceleration_structure(info->acceleration_structure.get(), desc, scratch->buffer.get(), 0, false);
 }
 
 void RenderingDeviceDriverMetal::command_bind_raytracing_pipeline(CommandBufferID p_cmd_buffer, RaytracingPipelineID p_pipeline) {
@@ -2780,6 +2904,8 @@ uint64_t RenderingDeviceDriverMetal::api_trait_get(ApiTrait p_trait) {
 			return false;
 		case API_TRAIT_TEXTURES_REQUIRE_LAYOUT_TRANSITIONS:
 			return false;
+		case API_TRAIT_ACCELERATION_STRUCTURE_INSTANCE_SIZE:
+			return sizeof(MTL::IndirectAccelerationStructureInstanceDescriptor);
 		default:
 			return RenderingDeviceDriver::api_trait_get(p_trait);
 	}
@@ -2817,6 +2943,8 @@ bool RenderingDeviceDriverMetal::has_feature(Features p_feature) {
 		}
 		case SUPPORTS_GPU_MAPPABLE_BUFFER:
 			return true;
+		case SUPPORTS_RAY_QUERY:
+			return ray_query_supported;
 		default:
 			return false;
 	}
@@ -2931,20 +3059,38 @@ Error RenderingDeviceDriverMetal::_create_device() {
 }
 
 void RenderingDeviceDriverMetal::encode_imported_resources(MTL::RenderCommandEncoder *p_enc) {
-	MutexLock lock(imported_textures_mutex);
-	if (!imported_textures.is_empty()) {
-		p_enc->useResources((const MTL::Resource *const *)imported_textures.ptr(), imported_textures.size(), MTL::ResourceUsageRead, MTL::RenderStageVertex | MTL::RenderStageFragment);
+	{
+		MutexLock lock(imported_textures_mutex);
+		if (!imported_textures.is_empty()) {
+			p_enc->useResources((const MTL::Resource *const *)imported_textures.ptr(), imported_textures.size(), MTL::ResourceUsageRead, MTL::RenderStageVertex | MTL::RenderStageFragment);
+		}
+	}
+	MutexLock lock(acceleration_structures_mutex);
+	if (!acceleration_structures.is_empty()) {
+		p_enc->useResources((const MTL::Resource *const *)acceleration_structures.ptr(), acceleration_structures.size(), MTL::ResourceUsageRead, MTL::RenderStageVertex | MTL::RenderStageFragment);
 	}
 }
 
 void RenderingDeviceDriverMetal::encode_imported_resources(MTL::ComputeCommandEncoder *p_enc) {
-	MutexLock lock(imported_textures_mutex);
-	if (!imported_textures.is_empty()) {
-		p_enc->useResources((const MTL::Resource *const *)imported_textures.ptr(), imported_textures.size(), MTL::ResourceUsageRead);
+	{
+		MutexLock lock(imported_textures_mutex);
+		if (!imported_textures.is_empty()) {
+			p_enc->useResources((const MTL::Resource *const *)imported_textures.ptr(), imported_textures.size(), MTL::ResourceUsageRead);
+		}
+	}
+	MutexLock lock(acceleration_structures_mutex);
+	if (!acceleration_structures.is_empty()) {
+		p_enc->useResources((const MTL::Resource *const *)acceleration_structures.ptr(), acceleration_structures.size(), MTL::ResourceUsageRead);
 	}
 }
 
 void RenderingDeviceDriverMetal::_check_capabilities() {
+	// Ray queries only where the GPU traces in hardware (Apple9: M3, A17 Pro and later).
+	// Earlier GPUs report supportsRaytracing but trace on shader cores. Barriers mode is
+	// required: it is where every live acceleration structure is made resident.
+	// GODOT_MTL_RAY_QUERY=0 turns it off (to test the fallback on an RT machine).
+	ray_query_supported = device->supportsRaytracing() && device_properties->features.highestFamily >= MTL::GPUFamilyApple9 && sync_mode == Barriers && OS::get_singleton()->get_environment("GODOT_MTL_RAY_QUERY") != "0";
+	print_verbose(vformat("Metal: hardware ray queries %s.", ray_query_supported ? "enabled" : "disabled"));
 	capabilities.device_family = DEVICE_METAL;
 	parse_msl_version(device_properties->features.msl_target_version, capabilities.version_major, capabilities.version_minor);
 }
