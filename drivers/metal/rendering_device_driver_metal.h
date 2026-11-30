@@ -172,7 +172,21 @@ protected:
 	Mutex imported_textures_mutex;
 	LocalVector<MTL::Texture *> imported_textures;
 
+	/// Live acceleration structures. An instance acceleration structure names its
+	/// primitive structures by resource ID, so every one of them must be resident
+	/// whenever a shader traces; they are made resident with the imported textures.
+	Mutex acceleration_structures_mutex;
+	LocalVector<MTL::Resource *> acceleration_structures;
+	bool ray_query_supported = false;
+
 public:
+	struct AccelerationStructureInfo {
+		NS::SharedPtr<MTL::AccelerationStructure> acceleration_structure;
+		NS::SharedPtr<MTL::AccelerationStructureDescriptor> descriptor;
+		uint64_t scratch_size = 0;
+		bool top_level = false;
+	};
+
 	void encode_imported_resources(MTL::RenderCommandEncoder *p_enc);
 	void encode_imported_resources(MTL::ComputeCommandEncoder *p_enc);
 
@@ -183,6 +197,7 @@ protected:
 	/// is created, so use_heaps sees the final value.
 	virtual void _resolve_sync_mode() {}
 	void _check_capabilities();
+	AccelerationStructureID _acceleration_structure_create(MTL::AccelerationStructureDescriptor *p_descriptor, bool p_top_level);
 	Error _initialize(uint32_t p_device_index, uint32_t p_frame_count);
 
 #pragma mark - Shader Cache

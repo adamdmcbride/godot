@@ -713,6 +713,40 @@ void MDCommandBuffer::copy_buffer(RDD::BufferID p_src_buffer, RDD::BufferID p_ds
 	}
 }
 
+void MDCommandBuffer::build_acceleration_structure(MTL::AccelerationStructure *p_acceleration_structure, MTL::AccelerationStructureDescriptor *p_descriptor, MTL::Buffer *p_scratch, NS::UInteger p_scratch_offset, bool p_refit) {
+	// Close whatever encoder is open; acceleration structure work has its own encoder type.
+	switch (type) {
+		case MDCommandBufferStateType::None:
+			break;
+		case MDCommandBufferStateType::Render:
+			render_end_pass();
+			break;
+		case MDCommandBufferStateType::InlineRender:
+			_end_inline_render();
+			break;
+		case MDCommandBufferStateType::Compute:
+			_end_compute_dispatch();
+			break;
+		case MDCommandBufferStateType::Blit:
+			_end_blit();
+			break;
+	}
+
+	MTL::AccelerationStructureCommandEncoder *enc = command_buffer()->accelerationStructureCommandEncoder();
+	if (MTL::Fence *fence = _fence_to_wait()) {
+		enc->waitForFence(fence);
+	}
+	if (p_refit) {
+		enc->refitAccelerationStructure(p_acceleration_structure, p_descriptor, p_acceleration_structure, p_scratch, p_scratch_offset);
+	} else {
+		enc->buildAccelerationStructure(p_acceleration_structure, p_descriptor, p_scratch, p_scratch_offset);
+	}
+	if (MTL::Fence *fence = _fence_to_update()) {
+		enc->updateFence(fence);
+	}
+	enc->endEncoding();
+}
+
 void MDCommandBuffer::copy_texture(RDD::TextureID p_src_texture, RDD::TextureID p_dst_texture, VectorView<RDD::TextureCopyRegion> p_regions) {
 	MTL::Texture *src = rid::get<RDM::TextureInfo>(p_src_texture)->texture.get();
 	MTL::Texture *dst = rid::get<RDM::TextureInfo>(p_dst_texture)->texture.get();
@@ -2021,6 +2055,16 @@ void MDCommandBuffer::_bind_uniforms_direct(MDUniformSet *p_set, MDShader *p_sha
 				}
 				NS::Range texture_range = { indexes.texture, count };
 				p_enc.set(objects, texture_range);
+			} break;
+			case RDD::UNIFORM_TYPE_ACCELERATION_STRUCTURE: {
+				const RDM::AccelerationStructureInfo *as = (const RDM::AccelerationStructureInfo *)uniform.ids[0].id;
+				if (p_enc.mode == DirectEncoder::COMPUTE) {
+					static_cast<MTL::ComputeCommandEncoder *>(p_enc.encoder)->setAccelerationStructure(as->acceleration_structure.get(), indexes.buffer);
+				} else {
+					MTL::RenderCommandEncoder *enc = static_cast<MTL::RenderCommandEncoder *>(p_enc.encoder);
+					enc->setVertexAccelerationStructure(as->acceleration_structure.get(), indexes.buffer);
+					enc->setFragmentAccelerationStructure(as->acceleration_structure.get(), indexes.buffer);
+				}
 			} break;
 			default: {
 				DEV_ASSERT(false);
