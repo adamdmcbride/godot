@@ -33,6 +33,7 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "servers/rendering/renderer_rd/shaders/effects/rt_sun_shadow.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/rt_sun_shadow_filter.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/rendering_device.h"
 
@@ -62,19 +63,31 @@ public:
 	// Builds the TLAS. False when there is nothing to trace.
 	bool end_scene();
 
-	void trace(RID p_depth_texture, RID p_output_image, const Projection &p_projection, const Transform3D &p_camera, const Vector3 &p_to_light_world, float p_normal_offset);
+	// Traces into p_traced (RG16F: visibility, hit distance), then filters into p_output (R8).
+	// p_sun_angle is the sun's angular diameter in radians (0: hard shadows, no filter).
+	void trace(RID p_depth_texture, RID p_traced, RID p_output, const Projection &p_projection, const Transform3D &p_camera, const Vector3 &p_to_light_world, float p_normal_offset, float p_sun_angle, uint32_t p_frame);
+	// The TLAS (always valid once supported: an empty scene is one far-away triangle).
+	RID get_tlas() const { return tlas; }
 
 	const Stats &get_stats() const { return stats; }
 
 private:
 	struct PushConstant {
-		float inv_projection[16];
+		float proj[4];
+		float depth_sun[4];
 		float cam_row0[4];
 		float cam_row1[4];
 		float cam_row2[4];
 		float light_dir_bias[4];
 	};
-	static_assert(sizeof(PushConstant) == 128);
+	static_assert(sizeof(PushConstant) == 96);
+
+	struct FilterPushConstant {
+		float projection_info[4];
+		float screen_size[2];
+		float frame;
+		float max_radius_px;
+	};
 
 	struct BLASEntry {
 		RID blas;
@@ -86,7 +99,12 @@ private:
 	RtSunShadowShaderRD shader;
 	RID shader_version;
 	RID pipeline;
+	RtSunShadowFilterShaderRD filter_shader;
+	RID filter_version;
+	RID filter_pipeline;
 	bool initialized = false;
+	RID empty_vertices;
+	RID empty_blas;
 
 	HashMap<void *, BLASEntry> blas_cache;
 	LocalVector<RD::AccelerationStructureInstance> instances;

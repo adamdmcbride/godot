@@ -51,7 +51,36 @@ RTSunShadow::RTSunShadow() {
 	RID s = shader.version_get_shader(shader_version, 0);
 	ERR_FAIL_COND_MSG(s.is_null(), "Ray-traced sun shadow: the shader did not compile.");
 	pipeline = RD::get_singleton()->compute_pipeline_create(s);
-	initialized = pipeline.is_valid();
+	filter_shader.initialize(modes);
+	filter_version = filter_shader.version_create();
+	RID fs = filter_shader.version_get_shader(filter_version, 0);
+	ERR_FAIL_COND_MSG(fs.is_null(), "Ray-traced sun shadow: the filter shader did not compile.");
+	filter_pipeline = RD::get_singleton()->compute_pipeline_create(fs);
+	initialized = pipeline.is_valid() && filter_pipeline.is_valid();
+
+	// A TLAS exists from the start (the scene shader binds it for transparent surfaces): one
+	// triangle far below everything until the first frame with casters rebuilds it.
+	if (initialized) {
+		RenderingDevice *rd = RD::get_singleton();
+		const float tri[9] = { 0, -1e7, 0, 1, -1e7, 0, 0, -1e7, 1 };
+		Vector<uint8_t> bytes;
+		bytes.resize(sizeof(tri));
+		memcpy(bytes.ptrw(), tri, sizeof(tri));
+		empty_vertices = rd->vertex_buffer_create(bytes.size(), bytes, RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
+		RD::AccelerationStructureGeometry geom;
+		geom.flags = RD::ACCELERATION_STRUCTURE_GEOMETRY_OPAQUE_BIT;
+		geom.vertex_buffer = empty_vertices;
+		geom.vertex_stride = 12;
+		geom.vertex_count = 3;
+		geom.vertex_format = RD::DATA_FORMAT_R32G32B32_SFLOAT;
+		empty_blas = rd->blas_create({ &geom, 1 }, RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT);
+		rd->blas_build(empty_blas);
+		tlas_capacity = 1024;
+		tlas = rd->tlas_create(tlas_capacity, RD::ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT);
+		RD::AccelerationStructureInstance inst;
+		inst.blas = empty_blas;
+		rd->tlas_build(tlas, Span<RD::AccelerationStructureInstance>(&inst, 1));
+	}
 }
 
 RTSunShadow::~RTSunShadow() {
@@ -64,8 +93,14 @@ RTSunShadow::~RTSunShadow() {
 	if (tlas.is_valid()) {
 		rd->free_rid(tlas);
 	}
+	if (empty_vertices.is_valid()) {
+		rd->free_rid(empty_vertices); // Frees empty_blas with it.
+	}
 	if (shader_version.is_valid()) {
 		shader.version_free(shader_version);
+	}
+	if (filter_version.is_valid()) {
+		filter_shader.version_free(filter_version);
 	}
 }
 
@@ -141,7 +176,14 @@ void RTSunShadow::add_instance(RID p_blas, const Transform3D &p_transform) {
 bool RTSunShadow::end_scene() {
 	stats.instances = instances.size();
 	stats.blas_live = blas_cache.size();
-	if (!initialized || instances.is_empty()) {
+	if (!initialized) {
+		return false;
+	}
+	if (instances.is_empty()) {
+		RD::AccelerationStructureInstance inst;
+		inst.blas = empty_blas;
+		instances.push_back(inst); // Keep the TLAS valid for the scene shader.
+		RD::get_singleton()->tlas_build(tlas, Span<RD::AccelerationStructureInstance>(instances.ptr(), 1));
 		return false;
 	}
 	RenderingDevice *rd = RD::get_singleton();
@@ -156,7 +198,7 @@ bool RTSunShadow::end_scene() {
 	return rd->tlas_build(tlas, Span<RD::AccelerationStructureInstance>(instances.ptr(), instances.size())) == OK;
 }
 
-void RTSunShadow::trace(RID p_depth_texture, RID p_output_image, const Projection &p_projection, const Transform3D &p_camera, const Vector3 &p_to_light_world, float p_normal_offset) {
+void RTSunShadow::trace(RID p_depth_texture, RID p_traced, RID p_output, const Projection &p_projection, const Transform3D &p_camera, const Vector3 &p_to_light_world, float p_normal_offset, float p_sun_angle, uint32_t p_frame) {
 	ERR_FAIL_COND(!initialized || tlas.is_null());
 	RenderingDevice *rd = RD::get_singleton();
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
@@ -164,14 +206,23 @@ void RTSunShadow::trace(RID p_depth_texture, RID p_output_image, const Projectio
 
 	Projection correction;
 	correction.set_depth_correction(true);
-	Projection inv = (correction * p_projection).inverse();
+	Projection proj = correction * p_projection;
+	Projection inv = proj.inverse();
+	const float tan_half = Math::tan(p_sun_angle * 0.5f);
+	// z_lin = A / (depth + B) for a perspective projection (reverse-Z, corrected).
+	const float c2w = inv.columns[2][3];
+	const float depth_a = Math::abs(c2w) > 1e-12f ? Math::abs(inv.columns[3][2] / c2w) : 1.0f;
+	const float depth_b = Math::abs(c2w) > 1e-12f ? inv.columns[3][3] / c2w : 0.0f;
 
 	PushConstant pc = {};
-	for (int c = 0; c < 4; c++) {
-		for (int r = 0; r < 4; r++) {
-			pc.inv_projection[c * 4 + r] = inv.columns[c][r];
-		}
-	}
+	pc.proj[0] = 1.0f / proj.columns[0][0];
+	pc.proj[1] = 1.0f / proj.columns[1][1];
+	pc.proj[2] = proj.columns[2][0];
+	pc.proj[3] = proj.columns[2][1];
+	pc.depth_sun[0] = depth_a;
+	pc.depth_sun[1] = depth_b;
+	pc.depth_sun[2] = tan_half;
+	pc.depth_sun[3] = float(p_frame % 64);
 	const Basis &b = p_camera.basis;
 	const Vector3 &o = p_camera.origin;
 	float *rows[3] = { pc.cam_row0, pc.cam_row1, pc.cam_row2 };
@@ -186,18 +237,41 @@ void RTSunShadow::trace(RID p_depth_texture, RID p_output_image, const Projectio
 	pc.light_dir_bias[2] = p_to_light_world.z;
 	pc.light_dir_bias[3] = p_normal_offset;
 
-	RID sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RID nearest = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 	RD::Uniform u_tlas(RD::UNIFORM_TYPE_ACCELERATION_STRUCTURE, 0, tlas);
-	RD::Uniform u_depth(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ sampler, p_depth_texture }));
-	RD::Uniform u_out(RD::UNIFORM_TYPE_IMAGE, 2, p_output_image);
+	RD::Uniform u_depth(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ nearest, p_depth_texture }));
+	RD::Uniform u_traced_out(RD::UNIFORM_TYPE_IMAGE, 2, p_traced);
 	RID shader_rd = shader.version_get_shader(shader_version, 0);
 
-	Size2i size = Size2i(rd->texture_get_format(p_output_image).width, rd->texture_get_format(p_output_image).height);
+	RD::TextureFormat tf = rd->texture_get_format(p_output);
+	Size2i size = Size2i(tf.width, tf.height);
 
 	RD::ComputeListID cl = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(cl, pipeline);
-	rd->compute_list_bind_uniform_set(cl, uniform_set_cache->get_cache(shader_rd, 0, u_tlas, u_depth, u_out), 0);
+	rd->compute_list_bind_uniform_set(cl, uniform_set_cache->get_cache(shader_rd, 0, u_tlas, u_depth, u_traced_out), 0);
 	rd->compute_list_set_push_constant(cl, &pc, sizeof(PushConstant));
+	rd->compute_list_dispatch_threads(cl, size.x, size.y, 1);
+	rd->compute_list_end();
+
+	// Filter: z_view = A / (depth + B) for a perspective projection (reverse-Z, corrected).
+	FilterPushConstant fpc = {};
+	fpc.projection_info[0] = depth_a;
+	fpc.projection_info[1] = depth_b;
+	fpc.projection_info[2] = Math::abs(pc.proj[1]);
+	fpc.projection_info[3] = tan_half;
+	fpc.screen_size[0] = size.x;
+	fpc.screen_size[1] = size.y;
+	fpc.frame = float(p_frame % 64);
+	fpc.max_radius_px = tan_half > 0.0f ? 12.0f : 0.0f;
+
+	RD::Uniform u_traced(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ nearest, p_traced }));
+	RD::Uniform u_depth2(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ nearest, p_depth_texture }));
+	RD::Uniform u_out(RD::UNIFORM_TYPE_IMAGE, 2, p_output);
+	RID filter_rd = filter_shader.version_get_shader(filter_version, 0);
+	cl = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(cl, filter_pipeline);
+	rd->compute_list_bind_uniform_set(cl, uniform_set_cache->get_cache(filter_rd, 0, u_traced, u_depth2, u_out), 0);
+	rd->compute_list_set_push_constant(cl, &fpc, sizeof(FilterPushConstant));
 	rd->compute_list_dispatch_threads(cl, size.x, size.y, 1);
 	rd->compute_list_end();
 }

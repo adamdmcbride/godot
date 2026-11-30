@@ -3697,6 +3697,8 @@ void RenderingServer::init() {
 	// Forward+ traces the sun's shadow where the GPU has hardware ray queries (Apple M3 and later
 	// on Metal); everything else keeps the shadow cascades. No effect where unsupported.
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/ray_traced", true);
+	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/ray_traced_without_hardware", false);
+	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/ray_traced_soft", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/directional_shadow/ray_traced_normal_offset", PROPERTY_HINT_RANGE, "0,1,0.001,or_greater"), 0.02);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality", PROPERTY_HINT_ENUM, "Hard (Fastest),Soft Very Low (Faster),Soft Low (Fast),Soft Medium (Average),Soft High (Slow),Soft Ultra (Slowest)"), 2);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality.mobile", 0);

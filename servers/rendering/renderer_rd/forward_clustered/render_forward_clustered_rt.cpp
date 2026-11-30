@@ -47,6 +47,10 @@ bool RenderForwardClustered::_rt_sun_shadow_wanted(const RenderDataRD *p_render_
 	if (!GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/ray_traced")) {
 		return false;
 	}
+	// Without ray-tracing hardware (M1, M2) only where the game measured it pays off.
+	if (!RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY_HARDWARE) && !GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/ray_traced_without_hardware")) {
+		return false;
+	}
 	return get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED && p_render_data->render_shadow_count > 0;
 }
 
@@ -165,23 +169,32 @@ void RenderForwardClustered::_rt_sun_shadow_process(RenderDataRD *p_render_data,
 
 	Size2i size = rb->get_internal_size();
 	RID output;
+	RID traced_tex;
 	if (rb->has_texture(RB_SCOPE_RT_SUN_SHADOW, RB_RT_SUN_SHADOW)) {
 		output = rb->get_texture(RB_SCOPE_RT_SUN_SHADOW, RB_RT_SUN_SHADOW);
 		RD::TextureFormat tf = RD::get_singleton()->texture_get_format(output);
-		if (int(tf.width) != size.x || int(tf.height) != size.y) {
+		if (int(tf.width) != size.x || int(tf.height) != size.y || !rb->has_texture(RB_SCOPE_RT_SUN_SHADOW, RB_RT_SUN_TRACED)) {
 			rb->clear_context(RB_SCOPE_RT_SUN_SHADOW);
 			output = RID();
+		} else {
+			traced_tex = rb->get_texture(RB_SCOPE_RT_SUN_SHADOW, RB_RT_SUN_TRACED);
 		}
 	}
 	if (output.is_null()) {
 		output = rb->create_texture(RB_SCOPE_RT_SUN_SHADOW, RB_RT_SUN_SHADOW, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT, RD::TEXTURE_SAMPLES_1, size);
+		traced_tex = rb->create_texture(RB_SCOPE_RT_SUN_SHADOW, RB_RT_SUN_TRACED, RD::DATA_FORMAT_R16G16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, size);
 	}
 
 	RENDER_TIMESTAMP("RT Sun Shadow: Trace");
 	if (traced) {
 		Vector3 to_light = light_storage->light_instance_get_base_transform(rt_sun_light).basis.xform(Vector3(0, 0, 1)).normalized();
 		float offset = GLOBAL_GET_CACHED(float, "rendering/lights_and_shadows/directional_shadow/ray_traced_normal_offset");
-		rt_sun_shadow->trace(rb->get_depth_texture(), output, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, to_light, offset);
+		// The light's angular size, at least the real sun's (0.53 degrees): soft edges that widen with the
+		// distance to the caster. ray_traced_soft = false traces hard shadows (for comparisons).
+		const bool hard = !GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/ray_traced_soft");
+		float angle_deg = MAX(light_storage->light_get_param(light_storage->light_instance_get_base_light(rt_sun_light), RSE::LIGHT_PARAM_SIZE), 0.53f);
+		float angle = hard ? 0.0f : Math::deg_to_rad(angle_deg);
+		rt_sun_shadow->trace(rb->get_depth_texture(), traced_tex, output, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, to_light, offset, angle, RSG::rasterizer->get_frame_number());
 	} else {
 		RD::get_singleton()->texture_clear(output, Color(1, 1, 1, 1), 0, 1, 0, 1);
 	}
