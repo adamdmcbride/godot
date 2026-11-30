@@ -3196,6 +3196,13 @@
 		<member name="rendering/lights_and_shadows/directional_shadow/size.mobile" type="int" setter="" getter="" default="2048">
 			Lower-end override for [member rendering/lights_and_shadows/directional_shadow/size] on mobile devices, due to performance concerns or driver support.
 		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/ray_traced" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and the GPU has hardware ray queries ([constant RenderingDevice.SUPPORTS_RAY_QUERY]), the Forward+ renderer traces the shadow of the first shadowed [DirectionalLight3D] instead of rendering its shadow cascades: one shadow ray per pixel after the depth pre-pass against the light's shadow casters. Elsewhere this setting has no effect. Can be changed at run time.
+			[b]Note:[/b] Casters are traced as their meshes are stored: changes made by a shader's [code]vertex()[/code] function and discarded fragments are not seen. Transparent surfaces do not receive this shadow.
+		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/ray_traced_normal_offset" type="float" setter="" getter="" default="0.02">
+			The distance, in world units, a ray-traced sun shadow ray starts from the surface, along its normal and toward the light, in addition to an offset that grows with the size of a pixel at that distance. Raise it if surfaces shadow themselves.
+		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality" type="int" setter="" getter="" default="2">
 			Quality setting for shadows cast by [DirectionalLight3D]s. Higher quality settings use more samples when reading from shadow maps and are thus slower. Low quality settings may result in shadows looking grainy.
 			[b]Note:[/b] The [b]Soft Very Low[/b] option will automatically multiply all [i]constant[/i] shadow blur by [code]0.75[/code] to reduce the amount of noticeable noise. This automatic blur change only affects the constant blur factor defined in [member Light3D.shadow_blur], not the variable blur performed by [DirectionalLight3D]'s [member Light3D.light_angular_distance].

@@ -73,9 +73,11 @@ void main() {
 	if (dot(wn, l) <= 0.0) {
 		visibility = 0.0; // Facing away from the sun: self-shadowed, no ray needed.
 	} else {
-		// Offset grows with distance so far surfaces do not shadow themselves.
-		float offset = params.light_dir_bias.w * (1.0 + length(vp) * 0.002);
-		vec3 origin = wp + wn * offset;
+		// The position comes from the depth buffer, so its error grows with distance (about a
+		// pixel's footprint): the offset does too, or far surfaces shadow themselves.
+		float footprint = length(vp) * abs(params.inv_projection[1][1]) * 2.0 / fsize.y;
+		float offset = params.light_dir_bias.w + footprint * 4.0;
+		vec3 origin = wp + wn * offset + l * offset;
 		rayQueryEXT rq;
 		rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xFF, origin, 0.0, l, 100000.0);
 		while (rayQueryProceedEXT(rq)) {

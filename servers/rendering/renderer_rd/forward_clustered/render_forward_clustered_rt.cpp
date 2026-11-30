@@ -34,6 +34,7 @@
 #include "render_forward_clustered.h"
 
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/rendering_server_globals.h"
 
@@ -130,6 +131,37 @@ void RenderForwardClustered::_rt_sun_shadow_process(RenderDataRD *p_render_data,
 	}
 
 	bool traced = rt_sun_shadow->end_scene();
+
+	static const bool print_stats = OS::get_singleton()->get_environment("GODOT_RT_SUN_STATS") == "1";
+	if (print_stats && RSG::rasterizer->get_frame_number() % 300 == 0) {
+		const RendererRD::RTSunShadow::Stats &st = rt_sun_shadow->get_stats();
+		print_line(vformat("RT_SUN_STATS instances=%d blas=%d built=%d skipped=%d casters=%d", st.instances, st.blas_live, st.blas_built, st.skipped_surfaces, seen.size()));
+		// The largest casters and what their shadow shaders do (vertex changes and discards are not traced as drawn).
+		struct Row {
+			float size;
+			String text;
+		};
+		LocalVector<Row> rows;
+		for (RenderGeometryInstance *gi : seen) {
+			GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>(gi);
+			for (GeometryInstanceSurfaceDataCache *sc = inst->surface_caches; sc != nullptr; sc = sc->next) {
+				if (!(sc->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_SHADOW)) {
+					continue;
+				}
+				SceneShaderForwardClustered::ShaderData *sh = sc->shader_shadow ? sc->shader_shadow : sc->shader;
+				AABB a = mesh_storage->mesh_surface_get_aabb(sc->surface_shadow ? sc->surface_shadow : sc->surface);
+				float size = inst->transformed_aabb.size.length();
+				rows.push_back({ size, vformat("type=%d mesh_aabb=%s world=%s vertex=%d discard=%d clip=%d world_coords=%d mm=%d", int(inst->data->base_type), a.size, inst->transformed_aabb.size, sh ? sh->uses_vertex : -1, sh ? sh->uses_discard : -1, sh ? sh->uses_alpha_clip : -1, sh ? sh->uses_world_coordinates : -1, inst->data->base_type == RSE::INSTANCE_MULTIMESH ? int(mesh_storage->multimesh_get_instances_to_draw(inst->data->base)) : 0) });
+			}
+		}
+		struct RowGreater {
+			_FORCE_INLINE_ bool operator()(const Row &p_a, const Row &p_b) const { return p_a.size > p_b.size; }
+		};
+		rows.sort_custom<RowGreater>();
+		for (uint32_t r = 0; r < MIN(rows.size(), 12u); r++) {
+			print_line("RT_SUN_CASTER " + rows[r].text);
+		}
+	}
 
 	Size2i size = rb->get_internal_size();
 	RID output;
