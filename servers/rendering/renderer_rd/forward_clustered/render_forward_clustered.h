@@ -36,6 +36,7 @@
 #include "servers/rendering/renderer_rd/effects/fsr2.h"
 #include "servers/rendering/renderer_rd/effects/motion_vectors_store.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
+#include "servers/rendering/renderer_rd/effects/rt_sun_shadow.h"
 #include "servers/rendering/renderer_rd/effects/taa.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
@@ -47,6 +48,8 @@
 #endif
 
 #define RB_SCOPE_FORWARD_CLUSTERED SNAME("forward_clustered")
+#define RB_SCOPE_RT_SUN_SHADOW SNAME("rt_sun_shadow")
+#define RB_RT_SUN_SHADOW SNAME("visibility")
 
 #define RB_TEX_SPECULAR SNAME("specular")
 #define RB_TEX_SPECULAR_MSAA SNAME("specular_msaa")
@@ -301,6 +304,7 @@ private:
 		SCREEN_SPACE_EFFECTS_FLAGS_USE_SSR = (1 << 2),
 		SCREEN_SPACE_EFFECTS_FLAGS_RESOLVE_SSR = (1 << 3),
 		SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS = (1 << 4),
+		SCREEN_SPACE_EFFECTS_FLAGS_USE_RT_SUN_SHADOW = (1 << 5),
 	};
 
 	struct SceneState {
@@ -764,6 +768,14 @@ private:
 	RendererRD::TAA *taa = nullptr;
 	RendererRD::FSR2Effect *fsr2_effect = nullptr;
 	RendererRD::SSEffects *ss_effects = nullptr;
+
+	/* Ray-traced sun shadow (hardware ray queries) */
+	RendererRD::RTSunShadow *rt_sun_shadow = nullptr;
+	// The directional light whose shadow is traced in the frame being rendered, or null.
+	RID rt_sun_light;
+	bool _rt_sun_shadow_wanted(const RenderDataRD *p_render_data) const;
+	RID _rt_sun_shadow_pick_light(const RenderDataRD *p_render_data) const;
+	void _rt_sun_shadow_process(RenderDataRD *p_render_data, const LocalVector<int> &p_rt_shadows);
 
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	RendererRD::MFXTemporalEffect *mfx_temporal_effect = nullptr;

@@ -780,6 +780,7 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 			ss_flags |= environment_get_ssil_enabled(p_render_data->environment) ? SCREEN_SPACE_EFFECTS_FLAGS_USE_SSIL : 0;
 			ss_flags |= environment_get_ssr_enabled(p_render_data->environment) ? SCREEN_SPACE_EFFECTS_FLAGS_USE_SSR : 0;
 			ss_flags |= bool(GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/contact_shadow/enabled")) ? SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS : 0;
+			ss_flags |= rt_sun_light.is_valid() ? SCREEN_SPACE_EFFECTS_FLAGS_USE_RT_SUN_SHADOW : 0;
 
 			if (rd.is_valid()) {
 				Ref<RenderBufferDataForwardClustered> rb_data;
@@ -1616,6 +1617,7 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 	p_render_data->shadows.clear();
 	p_render_data->directional_shadows.clear();
 	p_render_data->contact_shadows.clear();
+	LocalVector<int> rt_shadows;
 
 	float lod_distance_multiplier = p_render_data->scene_data->cam_projection.get_lod_multiplier();
 	{
@@ -1641,6 +1643,21 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 			}
 		}
 
+		// The traced light renders no cascades; its casters feed the ray-tracing structure instead.
+		if (rt_sun_light.is_valid()) {
+			for (int64_t k = int64_t(p_render_data->directional_shadows.size()) - 1; k >= 0; k--) {
+				if (p_render_data->render_shadows[p_render_data->directional_shadows[k]].light == rt_sun_light) {
+					rt_shadows.push_back(p_render_data->directional_shadows[k]);
+					p_render_data->directional_shadows.remove_at(k);
+				}
+			}
+			for (int64_t k = int64_t(p_render_data->contact_shadows.size()) - 1; k >= 0; k--) {
+				if (p_render_data->render_shadows[p_render_data->contact_shadows[k]].light == rt_sun_light) {
+					p_render_data->contact_shadows.remove_at(k);
+				}
+			}
+		}
+
 		if (p_render_data->cube_shadows.size()) {
 			RENDER_TIMESTAMP("Render OmniLight Shadows");
 			// Cube shadows are rendered in their own way.
@@ -1649,8 +1666,8 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 			}
 		}
 
-		if (p_render_data->directional_shadows.size()) {
-			//open the pass for directional shadows
+		if (p_render_data->directional_shadows.size() || rt_shadows.size()) {
+			//open the pass for directional shadows (cleared also when traced, so nothing stale is sampled)
 			light_storage->update_directional_shadow_atlas();
 			RD::get_singleton()->draw_list_begin(light_storage->direction_shadow_get_fb(), RD::DRAW_CLEAR_DEPTH, Vector<Color>(), 0.0f);
 			RD::get_singleton()->draw_list_end();
@@ -1692,6 +1709,10 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 
 	if (render_shadows) {
 		_render_shadow_end();
+	}
+
+	if (rt_sun_light.is_valid()) {
+		_rt_sun_shadow_process(p_render_data, rt_shadows);
 	}
 
 	if (rb_data.is_valid() && ss_effects) {
@@ -2204,7 +2225,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	bool debug_voxelgis = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_ALBEDO || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_LIGHTING || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_EMISSION;
 	bool debug_sdfgi_probes = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_SDFGI_PROBES;
-	bool force_depth_pre_pass = scene_state.used_opaque_stencil || using_ssao || using_ssr || using_sscs || using_ssil;
+	// Ray-traced sun shadow: needs the depth pre-pass, replaces that light's cascades.
+	rt_sun_light = (!is_reflection_probe && rb_data.is_valid() && !is_multiview && _rt_sun_shadow_wanted(p_render_data)) ? _rt_sun_shadow_pick_light(p_render_data) : RID();
+	light_storage->rt_sun_light_instance = rt_sun_light;
+	bool using_rt_sun_shadow = rt_sun_light.is_valid();
+
+	bool force_depth_pre_pass = scene_state.used_opaque_stencil || using_ssao || using_ssr || using_sscs || using_ssil || using_rt_sun_shadow;
 	bool depth_pre_pass = (force_depth_pre_pass || scene_shader.depth_prepass_enabled) && depth_framebuffer.is_valid();
 
 	SceneShaderForwardClustered::ShaderSpecialization base_specialization = scene_shader.default_specialization;
@@ -2229,7 +2255,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, nullptr, is_multiview, RID(), samplers, depth_prepass_uniform_buffer_index);
 
-		bool finish_depth = using_ssao || using_ssil || using_sdfgi || using_voxelgi || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth;
+		bool finish_depth = using_ssao || using_ssil || using_sdfgi || using_voxelgi || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth || using_rt_sun_shadow;
 		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
 		_render_list_with_draw_list(&render_list_params, depth_framebuffer, RD::DrawFlags(needs_pre_resolve ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_ALL), depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
 
@@ -3886,6 +3912,17 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		u.append_id(texture);
 		uniforms.push_back(u);
 	}
+	{
+		RD::Uniform u;
+		u.binding = 39;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		RID rt_shadow;
+		if (rb.is_valid() && rb->has_texture(RB_SCOPE_RT_SUN_SHADOW, RB_RT_SUN_SHADOW)) {
+			rt_shadow = rb->get_texture(RB_SCOPE_RT_SUN_SHADOW, RB_RT_SUN_SHADOW);
+		}
+		u.append_id(rt_shadow.is_valid() ? rt_shadow : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE));
+		uniforms.push_back(u);
+	}
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
 	{
 		RD::Uniform u;
@@ -5398,6 +5435,7 @@ RenderForwardClustered::RenderForwardClustered() {
 	taa = memnew(RendererRD::TAA);
 	fsr2_effect = memnew(RendererRD::FSR2Effect);
 	ss_effects = memnew(RendererRD::SSEffects);
+	rt_sun_shadow = memnew(RendererRD::RTSunShadow);
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	motion_vectors_store = memnew(RendererRD::MotionVectorsStore);
 	mfx_temporal_effect = memnew(RendererRD::MFXTemporalEffect);
@@ -5405,6 +5443,10 @@ RenderForwardClustered::RenderForwardClustered() {
 }
 
 RenderForwardClustered::~RenderForwardClustered() {
+	if (rt_sun_shadow != nullptr) {
+		memdelete(rt_sun_shadow);
+		rt_sun_shadow = nullptr;
+	}
 	if (ss_effects != nullptr) {
 		memdelete(ss_effects);
 		ss_effects = nullptr;

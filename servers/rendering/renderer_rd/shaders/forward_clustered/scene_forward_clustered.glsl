@@ -2422,6 +2422,12 @@ void fragment_shader(in SceneData scene_data) {
 
 				float shadow = 1.0;
 
+#ifndef USE_VERTEX_LIGHTING
+				if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_RT_SUN_SHADOW) && directional_lights.data[i].rt_shadow != 0u) {
+					// Ray traced in a pass after the depth pre-pass: replaces the cascades.
+					shadow = textureLod(sampler2D(rt_sun_shadow_buffer, SAMPLER_LINEAR_CLAMP), screen_uv, 0.0).r;
+				} else
+#endif
 				if (directional_lights.data[i].shadow_opacity > 0.001) {
 					float depth_z = -vertex.z;
 					vec3 light_dir = directional_lights.data[i].direction;

@@ -2151,6 +2151,29 @@ Color MeshStorage::_multimesh_instance_get_custom_data(RID p_multimesh, int p_in
 	return c;
 }
 
+const float *MeshStorage::multimesh_get_rt_transforms(RID p_multimesh, uint32_t &r_count, uint32_t &r_stride) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL_V(multimesh, nullptr);
+	if (multimesh->xform_format != RSE::MULTIMESH_TRANSFORM_3D || multimesh->instances == 0 || multimesh->indirect) {
+		return nullptr;
+	}
+	r_stride = multimesh->stride_cache;
+	r_count = multimesh->visible_instances >= 0 ? MIN(multimesh->visible_instances, multimesh->instances) : multimesh->instances;
+	const uint32_t needed = multimesh->instances * multimesh->stride_cache;
+	if (multimesh->data_cache.size()) {
+		return multimesh->data_cache.ptr() + multimesh->motion_vectors_current_offset * multimesh->stride_cache;
+	}
+	if ((uint32_t)multimesh->rt_cache.size() != needed && multimesh->buffer_set) {
+		// Set before ray tracing kept copies (or never set as a whole): read it back once.
+		Vector<uint8_t> bytes = RD::get_singleton()->buffer_get_data(multimesh->buffer, multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float), needed * sizeof(float));
+		if ((uint32_t)bytes.size() == needed * sizeof(float)) {
+			multimesh->rt_cache.resize(needed);
+			memcpy(multimesh->rt_cache.ptrw(), bytes.ptr(), bytes.size());
+		}
+	}
+	return (uint32_t)multimesh->rt_cache.size() == needed ? multimesh->rt_cache.ptr() : nullptr;
+}
+
 void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_buffer) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL(multimesh);
@@ -2181,6 +2204,10 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 			RD::get_singleton()->buffer_update(multimesh->buffer, multimesh->motion_vectors_previous_offset * multimesh->stride_cache * sizeof(float), p_buffer.size() * sizeof(float), r);
 		}
 		multimesh->buffer_set = true;
+	}
+
+	if (rt_keep_multimesh_transforms && !multimesh->data_cache.size()) {
+		multimesh->rt_cache = p_buffer; // Copy on write: shares the caller's data.
 	}
 
 	if (multimesh->data_cache.size()) {
