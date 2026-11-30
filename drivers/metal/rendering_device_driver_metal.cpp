@@ -2945,6 +2945,8 @@ bool RenderingDeviceDriverMetal::has_feature(Features p_feature) {
 			return true;
 		case SUPPORTS_RAY_QUERY:
 			return ray_query_supported;
+		case SUPPORTS_RAY_QUERY_HARDWARE:
+			return ray_query_supported && device_properties->features.highestFamily >= MTL::GPUFamilyApple9;
 		default:
 			return false;
 	}
@@ -3085,11 +3087,12 @@ void RenderingDeviceDriverMetal::encode_imported_resources(MTL::ComputeCommandEn
 }
 
 void RenderingDeviceDriverMetal::_check_capabilities() {
-	// Ray queries only where the GPU traces in hardware (Apple9: M3, A17 Pro and later).
-	// Earlier GPUs report supportsRaytracing but trace on shader cores. Barriers mode is
-	// required: it is where every live acceleration structure is made resident.
+	// Ray queries wherever Metal ray tracing runs (Apple6 and later, Apple Silicon Macs from M1):
+	// in hardware on Apple9 (M3, A17 Pro) and later (SUPPORTS_RAY_QUERY_HARDWARE), on the shader
+	// cores before. Which effects use it on a machine is decided from measured cost. Barriers mode
+	// is required: it is where every live acceleration structure is made resident.
 	// GODOT_MTL_RAY_QUERY=0 turns it off (to test the fallback on an RT machine).
-	ray_query_supported = device->supportsRaytracing() && device_properties->features.highestFamily >= MTL::GPUFamilyApple9 && sync_mode == Barriers && OS::get_singleton()->get_environment("GODOT_MTL_RAY_QUERY") != "0";
+	ray_query_supported = device->supportsRaytracing() && sync_mode == Barriers && OS::get_singleton()->get_environment("GODOT_MTL_RAY_QUERY") != "0";
 	print_verbose(vformat("Metal: hardware ray queries %s.", ray_query_supported ? "enabled" : "disabled"));
 	capabilities.device_family = DEVICE_METAL;
 	parse_msl_version(device_properties->features.msl_target_version, capabilities.version_major, capabilities.version_minor);

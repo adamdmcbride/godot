@@ -1038,6 +1038,8 @@ public:
 		SUPPORTS_HDR_OUTPUT,
 		SUPPORTS_RASTERIZATION_RATE_MAP,
 		SUPPORTS_GPU_MAPPABLE_BUFFER,
+		// Ray queries run on dedicated ray-tracing hardware (not on the shader cores).
+		SUPPORTS_RAY_QUERY_HARDWARE,
 	};
 
 	enum SubgroupOperations {

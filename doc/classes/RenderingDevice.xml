@@ -2847,7 +2847,7 @@
 		<constant name="SUPPORTS_RAY_QUERY" value="11" enum="Features">
 			Support for ray query extension.
 
-			[b]Note:[/b] This is currently only supported when using Vulkan. This is not supported on macOS and iOS (even on hardware supporting raytracing) due to MoltenVK limitations.
+			[b]Note:[/b] Supported with Vulkan, and with Metal on GPUs with Metal ray tracing (Apple Silicon); not through MoltenVK.
 		</constant>
 		<constant name="SUPPORTS_RAYTRACING_PIPELINE" value="12" enum="Features">
 			Support for raytracing pipeline extension.
@@ -2859,6 +2859,9 @@
 		</constant>
 		<constant name="SUPPORTS_RASTERIZATION_RATE_MAP" value="14" enum="Features">
 			Support for rasterization rate maps. The current implementation targets Metal on Apple platforms. This allows for foveated rendering, which is used by the visionOS XR module.
+		</constant>
+		<constant name="SUPPORTS_RAY_QUERY_HARDWARE" value="16" enum="Features">
+			Ray queries run on dedicated ray-tracing hardware (Metal: Apple9 GPUs, M3 and A17 Pro and later). Where [constant SUPPORTS_RAY_QUERY] is true and this is false, ray queries run on the shader cores.
 		</constant>
 		<constant name="LIMIT_MAX_BOUND_UNIFORM_SETS" value="0" enum="Limit">
 			Maximum number of uniform sets that can be bound at a given time.

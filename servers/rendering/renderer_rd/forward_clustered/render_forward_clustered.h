@@ -50,6 +50,7 @@
 #define RB_SCOPE_FORWARD_CLUSTERED SNAME("forward_clustered")
 #define RB_SCOPE_RT_SUN_SHADOW SNAME("rt_sun_shadow")
 #define RB_RT_SUN_SHADOW SNAME("visibility")
+#define RB_RT_SUN_TRACED SNAME("traced")
 
 #define RB_TEX_SPECULAR SNAME("specular")
 #define RB_TEX_SPECULAR_MSAA SNAME("specular_msaa")
