@@ -1,0 +1,33 @@
+config_version=5
+
+[application]
+
+config/name="GodotOceanWaves on Metal repro"
+run/main_scene="res://main.tscn"
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
+
+[shader_globals]
+
+water_color={
+"type": "color",
+"value": Color(0.0100228, 0.0196066, 0.0272118, 1)
+}
+foam_color={
+"type": "color",
+"value": Color(0, 0, 0, 1)
+}
+num_cascades={
+"type": "uint",
+"value": 0
+}
+displacements={
+"type": "sampler2DArray",
+"value": ""
+}
+normals={
+"type": "sampler2DArray",
+"value": ""
+}
