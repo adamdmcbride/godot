@@ -250,6 +250,7 @@ MetalDeviceProfile::MinimumRequirements RenderingShaderContainerMetal::inspect_s
 	// the minimum GPU family and MSL version required.
 	// 32-bit atomics (R32ui/R32i) require Apple6+ and MSL 3.1+.
 	// 64-bit atomics (Rg32ui/Rg32i) require Apple8+ and MSL 3.1+.
+	// Ray queries (RayQueryKHR) require MSL 2.4+.
 
 	MetalDeviceProfile::MinimumRequirements reqs;
 
@@ -265,6 +266,11 @@ MetalDeviceProfile::MinimumRequirements RenderingShaderContainerMetal::inspect_s
 			spv::Op opcode = static_cast<spv::Op>(instruction & 0xFFFF);
 			if (opcode == spv::OpImageTexelPointer) {
 				atomic_image_ids.insert(words[3]);
+			} else if (opcode == spv::OpCapability && word_count >= 2 && words[1] == spv::CapabilityRayQueryKHR) {
+				// MSL's intersection_query and intersection_params arrive with MSL 2.4 (macOS 12,
+				// iOS 15). SPIRV-Cross includes <metal_raytracing> from 2.3, where they are missing,
+				// so a lower target is baked as source and compiled on the device instead.
+				reqs.msl_version = MAX(reqs.msl_version, MSL_VERSION_24);
 			}
 			words += word_count;
 		}

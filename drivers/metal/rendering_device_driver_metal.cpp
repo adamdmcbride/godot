@@ -3130,7 +3130,8 @@ void RenderingDeviceDriverMetal::_check_capabilities() {
 	// cores before. Which effects use it on a machine is decided from measured cost. Barriers mode
 	// is required: it is where every live acceleration structure is made resident.
 	// GODOT_MTL_RAY_QUERY=0 turns it off (to test the fallback on an RT machine).
-	ray_query_supported = device->supportsRaytracing() && sync_mode == Barriers && OS::get_singleton()->get_environment("GODOT_MTL_RAY_QUERY") != "0";
+	// (intersection_query needs MSL 2.4: macOS 12, iOS 15)
+	ray_query_supported = device->supportsRaytracing() && device_properties->features.msl_target_version >= MSL_VERSION_24 && sync_mode == Barriers && OS::get_singleton()->get_environment("GODOT_MTL_RAY_QUERY") != "0";
 	print_verbose(vformat("Metal: hardware ray queries %s.", ray_query_supported ? "enabled" : "disabled"));
 	capabilities.device_family = DEVICE_METAL;
 	parse_msl_version(device_properties->features.msl_target_version, capabilities.version_major, capabilities.version_minor);
