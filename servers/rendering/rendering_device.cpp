@@ -4676,6 +4676,11 @@ RID RenderingDevice::shader_create_from_bytecode_with_samplers(const Vector<uint
 		driver_immutable_samplers.append(driver_sampler);
 	}
 
+	if (shader_container->is_left_for_runtime()) {
+		// The caller compiles it from source (see ShaderRD::_compile_version_end()).
+		return RID();
+	}
+
 	RDD::ShaderID shader_id = driver->shader_create_from_container(shader_container, driver_immutable_samplers);
 	ERR_FAIL_COND_V(!shader_id, RID());
 
