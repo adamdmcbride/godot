@@ -96,6 +96,7 @@
 #include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
+#include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/particles_storage.h"
@@ -219,20 +220,27 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	RENDER_TIMESTAMP("Fill Render Lists");
 
 	// With a nonzero transparency layer budget, blend surfaces are path-traced
-	// through the unified TLAS and the raster alpha overlay is skipped.
-	// A zero budget restores the legacy raster overlay.
+	// through the unified TLAS; the raster alpha overlay then only draws the
+	// surfaces the path tracer leaves to raster (ShaderData::rt_raster_overlay()).
+	// A zero budget restores the legacy raster overlay of every transparent.
 	const bool pt_transparency = rb_data.is_valid() && raytracing && raytracing->get_shader() &&
 			(int)GLOBAL_GET("rendering/pathtracing/max_transparency_layers") > 0;
 
-	if (pt_transparency) {
-		// _fill_render_list is skipped, but the TLAS build still needs fresh
-		// surface caches.
-		_update_dirty_geometry_instances();
-		render_list[RENDER_LIST_ALPHA].clear();
-	} else {
+	{
 		// TLAS is built from rt_instances and the path tracer writes velocity itself,
 		// so this collapses to populating the ALPHA (transparent) list only.
 		_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, false, false, false, false, true);
+
+		if (pt_transparency) {
+			LocalVector<GeometryInstanceSurfaceDataCache *> &alpha_elements = render_list[RENDER_LIST_ALPHA].elements;
+			uint32_t kept = 0;
+			for (uint32_t i = 0; i < alpha_elements.size(); i++) {
+				if (alpha_elements[i]->shader && alpha_elements[i]->shader->rt_raster_overlay()) {
+					alpha_elements[kept++] = alpha_elements[i];
+				}
+			}
+			alpha_elements.resize(kept);
+		}
 
 		int *render_info = p_render_data->render_info ? p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE] : (int *)nullptr;
 
@@ -426,8 +434,8 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		p_render_data->shadow_renderer = rt_state != nullptr ? RSE::SHADOW_RENDERER_PATH_TRACER : RSE::SHADOW_RENDERER_RASTERIZER;
 		uint32_t pt_directional_light_count = 0;
 		uint32_t pt_positional_light_count = 0;
-		// Pathtraced transparency leaves no raster surface to receive decals.
-		_setup_lights_cluster_decals(p_render_data, pt_directional_light_count, pt_positional_light_count, !pt_transparency);
+		// Only the raster overlay's surfaces receive decals by raster.
+		_setup_lights_cluster_decals(p_render_data, pt_directional_light_count, pt_positional_light_count, !render_list[RENDER_LIST_ALPHA].elements.is_empty());
 
 		if (rt_available) {
 			// The fog and the trace read what the batch built. Recorded this late so the work above can overlap the builds.
@@ -597,7 +605,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, p_render_data);
 	}
 
-	if (!pt_transparency) {
+	if (!render_list[RENDER_LIST_ALPHA].elements.is_empty()) {
 		RENDER_TIMESTAMP("Render 3D Transparent Pass");
 
 		RD::get_singleton()->draw_command_begin_label("Render 3D Transparent Pass");
@@ -611,9 +619,22 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			// Motion vectors should not be overwritten by transparent objects.
 			transparent_color_pass_flags &= ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS);
 
+			if (use_msaa) {
+				// The trace wrote the single-sample internal texture; the overlay draws into the MSAA color buffer
+				// (against the traced depth copied into the MSAA depth), so that buffer starts from the traced picture
+				// and is resolved back below.
+				for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+					copy_effects->copy_to_fb_rect(rb->get_internal_texture(v), FramebufferCacheRD::get_singleton()->get_cache(rb->get_color_msaa(v)), Rect2i(Point2i(), rb->get_internal_size()));
+				}
+			}
 			RID alpha_framebuffer = rb_data->get_color_pass_fb(transparent_color_pass_flags);
 			RenderListParameters render_list_params(render_list[RENDER_LIST_ALPHA].elements.ptr(), render_list[RENDER_LIST_ALPHA].element_info.ptr(), render_list[RENDER_LIST_ALPHA].elements.size(), reverse_cull, PASS_MODE_COLOR, transparent_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization);
 			_render_list_with_draw_list(&render_list_params, alpha_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, p_render_data->render_region);
+			if (use_msaa) {
+				for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+					RD::get_singleton()->texture_resolve_multisample(rb->get_color_msaa(v), rb->get_internal_texture(v));
+				}
+			}
 		}
 
 		RD::get_singleton()->draw_command_end_label();

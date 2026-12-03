@@ -408,6 +408,17 @@ public:
 			}
 		}
 
+		// Surfaces the path tracer leaves to raster, which draws them over the traced picture: those placed in
+		// clip space (POSITION) or drawn without the depth test (overlays, screen passes, projected markers), and
+		// unshaded transparents (effects: light plays no part in them, and their traced layers cost the most).
+		_FORCE_INLINE_ bool rt_raster_overlay() const {
+			if (rt && rt->force_opaque) {
+				return false;
+			}
+			const bool no_depth_test = (rt ? rt->depth_test : depth_test) != DEPTH_TEST_ENABLED;
+			return uses_position || no_depth_test || (unshaded && rt_uses_alpha_pass());
+		}
+
 		_FORCE_INLINE_ bool rt_depth_draw_always() const {
 			return (rt ? rt->depth_draw : depth_draw) == DEPTH_DRAW_ALWAYS;
 		}

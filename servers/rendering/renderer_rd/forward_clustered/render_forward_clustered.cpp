@@ -4540,7 +4540,9 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 	// RT-side pass classification; mirrors `flags` unless the shader has
 	// `#if defined(RT)` divergence.
 	uint32_t rt_pass_flags = 0;
-	if (p_material->shader_data->rt_uses_alpha_pass()) {
+	if (p_material->shader_data->rt_raster_overlay()) {
+		rt_pass_flags |= GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA;
+	} else if (p_material->shader_data->rt_uses_alpha_pass()) {
 		rt_pass_flags |= GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA;
 		if (p_material->shader_data->rt_uses_depth_in_alpha_pass()) {
 			rt_pass_flags |= GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH;
@@ -4651,7 +4653,8 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material_chain(
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 
 	_geometry_instance_add_surface_with_material(ginstance, p_surface, material, p_mat_src.get_local_index(), material_storage->material_get_shader_id(p_mat_src), p_mesh);
-	ginstance->surface_caches->rt_base_pass = p_rt_base_pass;
+	// Raster draws overlay surfaces over the traced picture; the path tracer neither traces nor captures them.
+	ginstance->surface_caches->rt_base_pass = p_rt_base_pass && !(ginstance->surface_caches->shader && ginstance->surface_caches->shader->rt_raster_overlay());
 	ginstance->surface_caches->rt_material = p_mat_src;
 
 	while (material->next_pass.is_valid()) {
