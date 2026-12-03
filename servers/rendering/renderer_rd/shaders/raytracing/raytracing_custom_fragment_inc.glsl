@@ -1,5 +1,5 @@
 // Custom shader fragment setup for RT hit groups (closest-hit and any-hit).
-// Include inside main() under #ifdef RT_CUSTOM_HIT_GROUP.
+// Included by rt_custom_fragment_setup() (raytracing_custom_globals_inc.glsl); the variables below are its parameters.
 //
 // Required variables before inclusion:
 //   uint  rt_geometry_idx   -- geometry/material index

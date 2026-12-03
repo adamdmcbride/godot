@@ -27,19 +27,20 @@ struct HitData {
 
 // Fetch vertex attributes and transform to world space.
 // Requires hitAttributeEXT HitAttribs and GeometryBuffer/MaterialBuffer bindings.
-HitData compute_hit_data() {
+// p_fetch_all: custom hit groups may reference vertex color in their fragment code, so they pull all
+// attributes; default hit groups skip color for perf. A parameter, not a define, so that the compute form
+// (scene_raytracing_compute.glsl) shares one copy between StandardMaterial3D and custom materials.
+HitData compute_hit_data(bool p_fetch_all) {
 	HitData h;
 	h.geometry_idx = RT_HIT_GEOMETRY_IDX;
 	GeometryData geom = geometries[h.geometry_idx];
 
-	// Custom hit groups may reference vertex color in their fragment code, so
-	// pull all attributes; default HGs can skip color for perf.
-#ifdef RT_CUSTOM_HIT_GROUP
-	VertexAttributes attrs = fetch_vertex_attributes(geom, attribs, FETCH_ALL);
-#else
-	uint uv2_fetch = (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_EMISSION_UV2) != 0u ? FETCH_UV2 : 0u;
-	VertexAttributes attrs = fetch_vertex_attributes(geom, attribs, FETCH_UV | FETCH_TBN | uv2_fetch);
-#endif
+	uint fetch = FETCH_ALL;
+	if (!p_fetch_all) {
+		uint uv2_fetch = (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_EMISSION_UV2) != 0u ? FETCH_UV2 : 0u;
+		fetch = FETCH_UV | FETCH_TBN | uv2_fetch;
+	}
+	VertexAttributes attrs = fetch_vertex_attributes(geom, attribs, fetch);
 	h.uv = attrs.uv;
 	h.uv2 = attrs.uv2;
 	h.color = attrs.color;

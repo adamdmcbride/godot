@@ -402,9 +402,21 @@ bool SceneShaderRaytracing::uses_compute_trace() {
 
 void SceneShaderRaytracing::_free_compute_bundles() {
 	for (KeyValue<uint32_t, ComputeBundle> &kv : compute_bundles) {
-		// Freeing the shader frees its pipelines.
-		if (kv.value.shader.is_valid()) {
+		ComputeBuild *build = kv.value.building;
+		if (build) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(build->worker_id);
+			if (build->shader.is_valid()) {
+				RD::get_singleton()->free_rid(build->shader);
+			}
+			memdelete(build);
+			kv.value.building = nullptr;
+		}
+		// Freeing a shader frees its pipelines (and the uniform sets made with the layout shader).
+		if (kv.value.shader.is_valid() && kv.value.shader != kv.value.layout_shader) {
 			RD::get_singleton()->free_rid(kv.value.shader);
+		}
+		if (kv.value.layout_shader.is_valid()) {
+			RD::get_singleton()->free_rid(kv.value.layout_shader);
 		}
 	}
 	compute_bundles.clear();
@@ -503,6 +515,7 @@ void SceneShaderRaytracing::_finalize_uniforms_with_textures(
 		tui.hint = tex.hint;
 		tui.use_color = tex.use_color;
 		tui.is_global = tex.global;
+		tui.is_array = tex.type == ShaderLanguage::TYPE_SAMPLER2DARRAY || tex.type == ShaderLanguage::TYPE_ISAMPLER2DARRAY || tex.type == ShaderLanguage::TYPE_USAMPLER2DARRAY;
 		tui.buffer_offset = offset;
 		r_entry.texture_uniforms.push_back(tui);
 
@@ -574,6 +587,12 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 		return 0;
 	}
 
+	// RT_MaterialData::set_hit_group() keeps 16 bits for the compute path tracer.
+	if (hit_group_slots.size() > 0xFFFFu) {
+		WARN_PRINT_ONCE("RT: more than 65535 custom hit groups; further custom materials use the default hit group.");
+		return 0;
+	}
+
 	HitGroupSlot slot;
 	slot.source_hash = hash;
 	slot.state = HGState::Ready;
@@ -621,6 +640,18 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	bool uses_instance_custom = false;
 	actions.usage_flag_pointers["INSTANCE_CUSTOM"] = &uses_instance_custom;
 	actions.function_renames["fwidth"] = "rt_fwidth";
+	actions.function_renames["fwidthCoarse"] = "rt_fwidth";
+	actions.function_renames["fwidthFine"] = "rt_fwidth";
+	// texture() with a LOD bias: compute and ray-tracing stages have no implicit LOD to bias (on Metal the bias next
+	// to the implied level 0 does not compile).
+	actions.texture_bias_disabled = true;
+	// No derivatives in ray-tracing stages or compute: a hit is one point.
+	actions.function_renames["dFdx"] = "rt_dFdx";
+	actions.function_renames["dFdxCoarse"] = "rt_dFdx";
+	actions.function_renames["dFdxFine"] = "rt_dFdx";
+	actions.function_renames["dFdy"] = "rt_dFdy";
+	actions.function_renames["dFdyCoarse"] = "rt_dFdy";
+	actions.function_renames["dFdyFine"] = "rt_dFdy";
 	int blend_modei = RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX;
 	actions.render_mode_values["blend_add"] = Pair<int *, int>(&blend_modei, RendererRD::MaterialStorage::ShaderData::BLEND_MODE_ADD);
 	actions.render_mode_values["blend_mix"] = Pair<int *, int>(&blend_modei, RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX);
@@ -1123,20 +1154,162 @@ static void _inject_define_after_version(String &r_source, const String &p_defin
 const SceneShaderRaytracing::ComputeBundle &SceneShaderRaytracing::ensure_compute_bundle(uint32_t p_rt_flags) {
 	static ComputeBundle EMPTY_BUNDLE;
 	HashMap<uint32_t, ComputeBundle>::Iterator it = compute_bundles.find(p_rt_flags);
-	if (it != compute_bundles.end()) {
-		return it->value;
+	if (it == compute_bundles.end()) {
+		it = compute_bundles.insert(p_rt_flags, ComputeBundle());
 	}
-	ComputeBundle bundle;
-	if (!_build_compute_bundle(p_rt_flags, bundle)) {
-		WARN_PRINT_ONCE(vformat("RT: Failed to build the compute path tracer for variant 0x%x.", p_rt_flags));
-		return EMPTY_BUNDLE;
+	ComputeBundle &bundle = it->value;
+	if (bundle.building && bundle.building->done.is_set()) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(bundle.building->worker_id);
+		_finish_compute_build(bundle, bundle.building);
+		memdelete(bundle.building);
+		bundle.building = nullptr;
 	}
-	return compute_bundles.insert(p_rt_flags, bundle)->value;
+	// New custom materials: rebuild. The first pipeline of a variant is built here; later ones on a worker while
+	// the current pipeline keeps drawing (the new materials join the scene when it is swapped in).
+	// A failed build keeps the slot count, so it is retried only when more materials arrive.
+	if (!bundle.building && bundle.slot_count < MAX(1u, (uint32_t)hit_group_slots.size())) {
+		ComputeBuild *build = memnew(ComputeBuild);
+		if (!_prepare_compute_build(p_rt_flags, bundle, *build)) {
+			memdelete(build);
+		} else if (async_compilation_enabled && bundle.pipeline.is_valid()) {
+			bundle.building = build;
+			build->worker_id = WorkerThreadPool::get_singleton()->add_native_task(
+					&SceneShaderRaytracing::_compile_compute_build_static, build, /*high_priority=*/false, "RT Compute Build");
+		} else {
+			_compile_compute_build(build);
+			_finish_compute_build(bundle, build);
+			memdelete(build);
+			if (!bundle.pipeline.is_valid()) {
+				WARN_PRINT_ONCE(vformat("RT: Failed to build the compute path tracer for variant 0x%x.", p_rt_flags));
+			}
+		}
+	}
+	return bundle.pipeline.is_valid() ? bundle : EMPTY_BUNDLE;
 }
 
-bool SceneShaderRaytracing::_build_compute_bundle(uint32_t p_rt_flags, ComputeBundle &r_bundle) {
+// Renames every whole-word `p_from` in `p_source` to `p_to`.
+static String _rt_rename_identifier(const String &p_source, const String &p_from, const String &p_to) {
+	String result;
+	int from = 0;
+	while (true) {
+		int pos = p_source.find(p_from, from);
+		if (pos < 0) {
+			break;
+		}
+		const int end = pos + p_from.length();
+		const bool whole = (pos == 0 || !is_ascii_identifier_char(p_source[pos - 1])) && (end >= p_source.length() || !is_ascii_identifier_char(p_source[end]));
+		result += p_source.substr(from, pos - from);
+		result += whole ? p_to : p_from;
+		from = end;
+	}
+	return result + p_source.substr(from);
+}
+
+// Renames identifiers starting with `p_from` (ShaderCompiler's "m_" for user names) to start with `p_to`.
+static String _rt_rename_identifier_prefix(const String &p_source, const String &p_from, const String &p_to) {
+	String result;
+	int from = 0;
+	while (true) {
+		int pos = p_source.find(p_from, from);
+		if (pos < 0) {
+			break;
+		}
+		result += p_source.substr(from, pos - from);
+		result += (pos == 0 || !is_ascii_identifier_char(p_source[pos - 1])) ? p_to : p_from;
+		from = pos + p_from.length();
+	}
+	return result + p_source.substr(from);
+}
+
+// The compute shader holds every custom material as functions: the region between RT_CS_HIT_GROUP_BEGIN and
+// RT_CS_HIT_GROUP_END (the closest-hit and any-hit material functions, plus the custom-material globals) is copied
+// once per slot, with RT_CUSTOM_HIT_GROUP defined, the material's code in its markers, and its names given the
+// suffix _<slot>. rt_cs_closest_hit_material() and rt_cs_any_hit_material() switch on the hit's hit group; the
+// shading after the material is shared, so a material adds only its own code to the shader.
+void SceneShaderRaytracing::_compute_hit_groups(const String &p_source, uint32_t p_slot_count, ComputeBuild &r_build) const {
+	static const String BEGIN = "/* RT_CS_HIT_GROUP_BEGIN */";
+	static const String END = "/* RT_CS_HIT_GROUP_END */";
+	r_build.slot_ready.resize(p_slot_count);
+	for (uint32_t i = 0; i < p_slot_count; i++) {
+		r_build.slot_ready[i] = i == 0;
+	}
+	r_build.base_source = p_source;
+	r_build.slots.clear();
+	int begin = p_source.find(BEGIN);
+	int end = p_source.find(END);
+	ERR_FAIL_COND(begin < 0 || end < begin);
+	const String region = p_source.substr(begin + BEGIN.length(), end - begin - BEGIN.length());
+
+	static const char *renamed[] = { "rt_closest_hit_material", "rt_any_hit_material", "rt_run_vertex_shader", "rt_run_fragment_shader",
+		"rt_custom_fragment_setup", "CustomMaterialUniforms", "material" };
+
+	for (uint32_t i = 1; i < p_slot_count; i++) {
+		const HitGroupSlot &slot = hit_group_slots[i];
+		// Procedural (AABB) geometry is not traced in the compute form.
+		if (slot.state != HGState::Ready || slot.entry.is_procedural) {
+			continue;
+		}
+		const String suffix = "_" + itos(i);
+		CustomHitGroupCode code;
+		_make_custom_hit_group_code(slot.entry, code);
+		const String user_prefix = "m" + itos(i) + "_";
+		code.fragment_globals = _rt_rename_identifier_prefix(code.fragment_globals, "m_", user_prefix);
+		code.fragment_function = _rt_rename_identifier_prefix(code.fragment_function, "m_", user_prefix);
+		code.uniform_members = _rt_rename_identifier_prefix(code.uniform_members, "m_", user_prefix);
+		code.tex_defines = _rt_rename_identifier_prefix(code.tex_defines, "m_", user_prefix);
+		code.vertex_function = _rt_rename_identifier_prefix(code.vertex_function, "m_", user_prefix);
+
+		String s = _apply_custom_hit_group_code(region, code);
+		for (const char *name : renamed) {
+			s = _rt_rename_identifier(s, name, String(name) + suffix);
+		}
+		ComputeBuild::Slot piece;
+		piece.index = i;
+		piece.functions = "\n// Custom material, hit group " + itos(i) + ".\n#define RT_CUSTOM_HIT_GROUP\n" + s +
+				"#undef RT_CUSTOM_HIT_GROUP\n#undef RT_USES_SCENE_DEPTH\n#undef RT_USES_INSTANCE_CUSTOM\n";
+		piece.closest_hit_case = "\t\tcase " + itos(i) + "u:\n\t\t\trt_closest_hit_material" + suffix + "(h, m, r_extras);\n\t\t\treturn;\n";
+		const bool has_custom_any_hit = slot.entry.uses_alpha_clip || (slot.entry.needs_full_any_hit && !slot.entry.fragment_code.is_empty());
+		if (has_custom_any_hit) {
+			piece.any_hit_case = "\t\tcase " + itos(i) + "u:\n\t\t\trt_any_hit_material" + suffix +
+					"(geometry_idx, geom, mat, i0, i1, i2, bary, hit_alpha, hit_tint, scissor_threshold);\n\t\t\treturn;\n";
+		}
+		r_build.slots.push_back(piece);
+		r_build.slot_ready[i] = true;
+	}
+}
+
+// The compute shader with the custom materials of `p_slots` whose `p_include` is set (all if empty).
+String SceneShaderRaytracing::_compose_compute_source(const String &p_base, const LocalVector<ComputeBuild::Slot> &p_slots, const LocalVector<bool> &p_include) {
+	String functions;
+	String closest_hit_cases;
+	String any_hit_cases;
+	for (uint32_t i = 0; i < p_slots.size(); i++) {
+		if (!p_include.is_empty() && !p_include[i]) {
+			continue;
+		}
+		functions += p_slots[i].functions;
+		closest_hit_cases += p_slots[i].closest_hit_case;
+		any_hit_cases += p_slots[i].any_hit_case;
+	}
+	if (functions.is_empty()) {
+		return p_base;
+	}
+	static const String HIT_GROUP = "rt_cs_hit_group()";
+	String source = p_base;
+	source = source.replace("/* RT_CUSTOM_HIT_GROUP_FUNCTIONS */", functions);
+	source = source.replace("/* RT_CUSTOM_CLOSEST_HIT_SWITCH */", "switch (" + HIT_GROUP + ") {\n" + closest_hit_cases + "\t\tdefault:\n\t\t\tbreak;\n\t}");
+	if (!any_hit_cases.is_empty()) {
+		source = source.replace("/* RT_CUSTOM_ANY_HIT_SWITCH */", "switch (" + HIT_GROUP + ") {\n" + any_hit_cases + "\t\tdefault:\n\t\t\tbreak;\n\t}");
+	}
+	return source;
+}
+
+// The sources of a variant's compute pipeline with the current custom materials. False when there is nothing new
+// to compile (the new slots are not traced in the compute form: failed or procedural).
+bool SceneShaderRaytracing::_prepare_compute_build(uint32_t p_rt_flags, ComputeBundle &r_bundle, ComputeBuild &r_build) {
 	ERR_FAIL_COND_V(!compute_shader_version.is_valid(), false);
 
+	const uint32_t slot_count = MAX(1u, (uint32_t)hit_group_slots.size());
 	const int variant = (int)_raygen_variant_from_rt_flags(p_rt_flags & ~uint32_t(RT_FLAG_SER_ENABLED));
 	Vector<String> sources = compute_shader.version_build_variant_stage_sources(compute_shader_version, variant);
 	ERR_FAIL_COND_V(sources.size() <= RD::SHADER_STAGE_COMPUTE || sources[RD::SHADER_STAGE_COMPUTE].is_empty(), false);
@@ -1147,43 +1320,126 @@ bool SceneShaderRaytracing::_build_compute_bundle(uint32_t p_rt_flags, ComputeBu
 	if (p_rt_flags & RT_FLAG_DECALS_ENABLED) {
 		_inject_define_after_version(source, "#define RT_DECALS_ENABLED\n");
 	}
+	_compute_hit_groups(source, slot_count, r_build);
+	r_build.new_slots = slot_count - MIN(slot_count, r_bundle.slot_count);
+	r_bundle.slot_count = slot_count;
+	if (r_bundle.pipeline.is_valid() && r_build.slot_ready.size() >= r_bundle.slot_ready.size()) {
+		bool same = true;
+		for (uint32_t i = 0; i < r_build.slot_ready.size() && same; i++) {
+			same = r_build.slot_ready[i] == (i < r_bundle.slot_ready.size() && r_bundle.slot_ready[i]);
+		}
+		if (same) {
+			return false;
+		}
+	}
+	r_build.rt_flags = p_rt_flags;
+	r_build.sources = sources;
+	return true;
+}
 
+void SceneShaderRaytracing::_compile_compute_build_static(void *p_build) {
+	ComputeBuild *build = static_cast<ComputeBuild *>(p_build);
+	if (singleton) {
+		singleton->_compile_compute_build(build);
+	} else {
+		build->done.set();
+	}
+}
+
+// SPIR-V of the compute shader with `p_source` as its compute stage.
+static Vector<RD::ShaderStageSPIRVData> _rt_compute_spirv(Vector<String> p_sources, const String &p_source) {
+	p_sources.write[RD::SHADER_STAGE_COMPUTE] = p_source;
+	return ShaderRD::compile_stages(p_sources, {});
+}
+
+// Runs on a worker (or the render thread): SPIR-V, Metal library, pipeline. A custom material that does not
+// compile is found by compiling it alone, and left out (r_build.failed) so that it does not take the others.
+void SceneShaderRaytracing::_compile_compute_build(ComputeBuild *p_build) {
 	const uint64_t start = OS::get_singleton()->get_ticks_usec();
-	Vector<RD::ShaderStageSPIRVData> stages;
 	Vector<uint8_t> binary;
 	{
 		MutexLock lock(spirv_compile_mutex);
-		stages = ShaderRD::compile_stages(sources, {});
+		String source = _compose_compute_source(p_build->base_source, p_build->slots, LocalVector<bool>());
+		if (OS::get_singleton()->get_environment("GODOT_RT_DUMP_COMPUTE") == "1") {
+			_dump_failed_shader(source, vformat("compute_0x%x_%d", p_build->rt_flags, p_build->slot_ready.size()));
+		}
+		Vector<RD::ShaderStageSPIRVData> stages = _rt_compute_spirv(p_build->sources, source);
+		if (stages.is_empty() && !p_build->slots.is_empty()) {
+			LocalVector<bool> include;
+			include.resize(p_build->slots.size());
+			for (uint32_t i = 0; i < p_build->slots.size(); i++) {
+				LocalVector<bool> alone;
+				alone.resize(p_build->slots.size());
+				for (uint32_t j = 0; j < alone.size(); j++) {
+					alone[j] = i == j;
+				}
+				include[i] = !_rt_compute_spirv(p_build->sources, _compose_compute_source(p_build->base_source, p_build->slots, alone)).is_empty();
+				if (!include[i]) {
+					const uint32_t slot = p_build->slots[i].index;
+					p_build->failed.push_back(slot);
+					p_build->slot_ready[slot] = false;
+					_dump_failed_shader(_compose_compute_source(p_build->base_source, p_build->slots, alone), vformat("compute_hit_group_%d", slot));
+				}
+			}
+			if (!p_build->failed.is_empty() && p_build->failed.size() < p_build->slots.size()) {
+				stages = _rt_compute_spirv(p_build->sources, _compose_compute_source(p_build->base_source, p_build->slots, include));
+			}
+		}
 		if (stages.is_empty()) {
 			_dump_failed_shader(source, "RT compute");
-			return false;
+		} else {
+			binary = RD::get_singleton()->shader_compile_binary_from_spirv(stages, "RT compute");
 		}
-		binary = RD::get_singleton()->shader_compile_binary_from_spirv(stages, "RT compute");
 	}
-	ERR_FAIL_COND_V(binary.is_empty(), false);
-	RID shader = RD::get_singleton()->shader_create_from_bytecode(binary);
-	ERR_FAIL_COND_V(!shader.is_valid(), false);
-	RD::get_singleton()->set_resource_name(shader, vformat("RT compute shader [flags=0x%x]", p_rt_flags));
+	if (!binary.is_empty()) {
+		p_build->shader = RD::get_singleton()->shader_create_from_bytecode(binary);
+	}
+	if (p_build->shader.is_valid()) {
+		RD::get_singleton()->set_resource_name(p_build->shader, vformat("RT compute shader [flags=0x%x, slots=%d]", p_build->rt_flags, p_build->slot_ready.size()));
+		Vector<RD::PipelineSpecializationConstant> spec_constants;
+		RD::PipelineSpecializationConstant sc;
+		sc.constant_id = 0;
+		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
+		sc.int_value = (int)p_build->rt_flags;
+		spec_constants.push_back(sc);
+		p_build->pipeline = RD::get_singleton()->compute_pipeline_create(p_build->shader, spec_constants);
+		if (!p_build->pipeline.is_valid()) {
+			RD::get_singleton()->free_rid(p_build->shader);
+			p_build->shader = RID();
+		}
+	}
+	print_verbose(vformat("RT: compute path tracer for variant 0x%x built in %d ms (%d hit groups, %s).", p_build->rt_flags,
+			(OS::get_singleton()->get_ticks_usec() - start) / 1000, p_build->slot_ready.size(), p_build->pipeline.is_valid() ? "ok" : "failed"));
+	p_build->done.set();
+}
 
-	Vector<RD::PipelineSpecializationConstant> spec_constants;
-	RD::PipelineSpecializationConstant sc;
-	sc.constant_id = 0;
-	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
-	sc.int_value = (int)p_rt_flags;
-	spec_constants.push_back(sc);
-	RID pipeline = RD::get_singleton()->compute_pipeline_create(shader, spec_constants);
-	if (!pipeline.is_valid()) {
-		RD::get_singleton()->free_rid(shader);
-		return false;
+// Render thread: swap a finished pipeline in. On failure the bundle keeps its previous pipeline, and the new
+// materials stay out of the scene (is_hg_ready_in_bundle()).
+void SceneShaderRaytracing::_finish_compute_build(ComputeBundle &r_bundle, ComputeBuild *p_build) {
+	for (uint32_t slot : p_build->failed) {
+		WARN_PRINT(vformat("RT: A custom material (hit group %d) does not compile for the path tracer; it is not drawn.", slot));
+		hit_group_slots[slot].state = HGState::Failed;
+		ready_version++;
 	}
-	r_bundle.shader = shader;
-	r_bundle.pipeline = pipeline;
-	r_bundle.slot_count = 1;
-	r_bundle.slot_ready.clear();
-	r_bundle.slot_ready.push_back(true);
+	if (!p_build->pipeline.is_valid()) {
+		if (p_build->new_slots > 0) {
+			WARN_PRINT(vformat("RT: The compute path tracer failed to compile with %d new custom materials; they are not drawn.", p_build->new_slots));
+		}
+		return;
+	}
+	if (r_bundle.pipeline.is_valid()) {
+		RD::get_singleton()->free_rid(r_bundle.pipeline);
+	}
+	if (r_bundle.shader.is_valid() && r_bundle.shader != r_bundle.layout_shader) {
+		RD::get_singleton()->free_rid(r_bundle.shader);
+	}
+	if (!r_bundle.layout_shader.is_valid()) {
+		r_bundle.layout_shader = p_build->shader;
+	}
+	r_bundle.shader = p_build->shader;
+	r_bundle.pipeline = p_build->pipeline;
+	r_bundle.slot_ready = p_build->slot_ready;
 	ready_version++;
-	print_verbose(vformat("RT: compute path tracer for variant 0x%x built in %d ms.", p_rt_flags, (OS::get_singleton()->get_ticks_usec() - start) / 1000));
-	return true;
 }
 
 void SceneShaderRaytracing::_bundle_resize_for_slots(PipelineBundle &r_bundle) {
@@ -1301,6 +1557,71 @@ bool SceneShaderRaytracing::_build_initial_bundle(uint32_t p_rt_flags, PipelineB
 	return true;
 }
 
+// The text a custom material puts in the /* RT_CUSTOM_* */ markers of a closest-hit or any-hit template.
+void SceneShaderRaytracing::_make_custom_hit_group_code(const CustomShaderEntry &entry, CustomHitGroupCode &r_code) {
+	String &tex_defines = r_code.tex_defines;
+	for (int ti = 0; ti < entry.texture_uniforms.size(); ti++) {
+		const TextureUniformInfo &tui = entry.texture_uniforms[ti];
+		// 2D arrays have their own table, declared by the compute form only.
+		const String table = tui.is_array ? "bindless_texture_arrays" : "bindless_textures";
+		tex_defines += "#define m_" + tui.name + " " + table + "[nonuniformEXT(material.m_" + tui.name + ")]\n";
+	}
+	r_code.uniform_members = entry.uniform_members.is_empty() ? String("float _rt_pad;") : entry.uniform_members;
+	if (entry.uses_scene_depth) {
+		tex_defines += "#define RT_USES_SCENE_DEPTH\n";
+	}
+	if (entry.uses_instance_custom) {
+		tex_defines += "#define RT_USES_INSTANCE_CUSTOM\n";
+	}
+
+	if (!entry.vertex_code.is_empty()) {
+		r_code.vertex_function = "void rt_run_vertex_shader() {\n" + entry.vertex_code + "\n}\n";
+		r_code.vertex_call = "rt_run_vertex_shader();";
+	}
+
+	// Procedural with no fragment stage: default material shading.
+	String fragment_code = entry.fragment_code;
+	if (fragment_code.is_empty() && entry.is_procedural) {
+		fragment_code =
+				"vec2 mat_uv = uv_interp * rt_mat.uv1_scale.xy + rt_mat.uv1_offset.xy;\n"
+				"vec4 albedo_tex = sample_material_texture(rt_mat.albedo_texture, mat_uv, rt_mat.flags);\n"
+				"albedo = albedo_tex.rgb * rt_mat.albedo_color.rgb;\n"
+				"alpha = albedo_tex.a * rt_mat.albedo_color.a;\n"
+				"vec2 roughness_metallic = material_roughness_metallic_from_texels(rt_mat,\n"
+				"        sample_material_texture(rt_mat.roughness_texture, mat_uv, rt_mat.flags),\n"
+				"        sample_material_texture(rt_mat.metallic_texture, mat_uv, rt_mat.flags));\n"
+				"roughness = roughness_metallic.x;\n"
+				"metallic = roughness_metallic.y;\n"
+				"if ((rt_mat.flags & 1u) != 0u) {\n"
+				"    normal_map = sample_material_texture(rt_mat.normal_texture, mat_uv, rt_mat.flags).rgb;\n"
+				"    normal_map_depth = rt_mat.normal_map_depth;\n"
+				"}\n"
+				"if ((rt_mat.flags & 2u) != 0u) {\n"
+				"    emission = sample_material_texture(rt_mat.emission_texture, mat_uv, rt_mat.flags).rgb\n"
+				"             * rt_mat.emission_color * rt_mat.emission_strength;\n"
+				"}\n";
+	}
+
+	// `alpha`/`return` here are ShaderCompiler::IdentifierActions::discard_replacement
+	// (see _preprocess_shader()): glslang only permits `discard` in EShLangFragment, so it's a hard
+	// parse error in every RT stage. rt_run_fragment_shader() is a real function (see
+	// raytracing_custom_globals_inc.glsl), so `return` only exits the material shading;
+	// the any-hit shader already turns the resulting zero alpha into ignoreIntersectionEXT.
+	r_code.fragment_function = "void rt_run_fragment_shader() {\n" + fragment_code + "\n}\n";
+	r_code.fragment_globals = entry.fragment_globals;
+}
+
+String SceneShaderRaytracing::_apply_custom_hit_group_code(const String &p_template, const CustomHitGroupCode &p_code) {
+	String s = p_template;
+	s = s.replace("/* RT_CUSTOM_FRAGMENT_GLOBALS */", p_code.fragment_globals);
+	s = s.replace("/* RT_CUSTOM_FRAGMENT_FUNCTION */", p_code.fragment_function);
+	s = s.replace("/* RT_CUSTOM_UNIFORM_MEMBERS */", p_code.uniform_members);
+	s = s.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", p_code.tex_defines);
+	s = s.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", p_code.vertex_function);
+	s = s.replace("/* RT_CUSTOM_VERTEX_CALL */", p_code.vertex_call);
+	return s;
+}
+
 SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_build_task(uint32_t p_rt_flags, PipelineBundle &p_bundle) {
 	if (!_ensure_variant_compile_context(p_rt_flags)) {
 		return nullptr;
@@ -1360,84 +1681,20 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 		const CustomShaderEntry &entry = slot.entry;
 		si.needs_compile = true;
 
-		String tex_defines;
-		for (int ti = 0; ti < entry.texture_uniforms.size(); ti++) {
-			const TextureUniformInfo &tui = entry.texture_uniforms[ti];
-			tex_defines += "#define m_" + tui.name + " bindless_textures[nonuniformEXT(material.m_" + tui.name + ")]\n";
-		}
-		String uniform_members = entry.uniform_members.is_empty() ? String("float _rt_pad;") : entry.uniform_members;
-		if (entry.uses_scene_depth) {
-			tex_defines += "#define RT_USES_SCENE_DEPTH\n";
-		}
-		if (entry.uses_instance_custom) {
-			tex_defines += "#define RT_USES_INSTANCE_CUSTOM\n";
-		}
-
-		String vertex_function;
-		String vertex_call;
-		if (!entry.vertex_code.is_empty()) {
-			vertex_function = "void rt_run_vertex_shader() {\n" + entry.vertex_code + "\n}\n";
-			vertex_call = "rt_run_vertex_shader();";
-		}
-
-		// Procedural with no fragment stage: default material shading.
-		String fragment_code = entry.fragment_code;
-		if (fragment_code.is_empty() && entry.is_procedural) {
-			fragment_code =
-					"vec2 mat_uv = uv_interp * rt_mat.uv1_scale.xy + rt_mat.uv1_offset.xy;\n"
-					"vec4 albedo_tex = sample_material_texture(rt_mat.albedo_texture, mat_uv, rt_mat.flags);\n"
-					"albedo = albedo_tex.rgb * rt_mat.albedo_color.rgb;\n"
-					"alpha = albedo_tex.a * rt_mat.albedo_color.a;\n"
-					"vec2 roughness_metallic = material_roughness_metallic_from_texels(rt_mat,\n"
-					"        sample_material_texture(rt_mat.roughness_texture, mat_uv, rt_mat.flags),\n"
-					"        sample_material_texture(rt_mat.metallic_texture, mat_uv, rt_mat.flags));\n"
-					"roughness = roughness_metallic.x;\n"
-					"metallic = roughness_metallic.y;\n"
-					"if ((rt_mat.flags & 1u) != 0u) {\n"
-					"    normal_map = sample_material_texture(rt_mat.normal_texture, mat_uv, rt_mat.flags).rgb;\n"
-					"    normal_map_depth = rt_mat.normal_map_depth;\n"
-					"}\n"
-					"if ((rt_mat.flags & 2u) != 0u) {\n"
-					"    emission = sample_material_texture(rt_mat.emission_texture, mat_uv, rt_mat.flags).rgb\n"
-					"             * rt_mat.emission_color * rt_mat.emission_strength;\n"
-					"}\n";
-		}
-
-		// `alpha`/`return` here are ShaderCompiler::IdentifierActions::discard_replacement
-		// (see below): glslang only permits `discard` in EShLangFragment, so it's a hard
-		// parse error in every RT stage. rt_run_fragment_shader() is a real function (see
-		// raytracing_custom_globals_inc.glsl), so `return` only exits the material shading;
-		// the any-hit shader already turns the resulting zero alpha into ignoreIntersectionEXT.
-		String fragment_function = "void rt_run_fragment_shader() {\n" + fragment_code + "\n}\n";
-
-		{
-			String s = ctx.ch_template;
-			s = s.replace("/* RT_CUSTOM_FRAGMENT_GLOBALS */", entry.fragment_globals);
-			s = s.replace("/* RT_CUSTOM_FRAGMENT_FUNCTION */", fragment_function);
-			s = s.replace("/* RT_CUSTOM_UNIFORM_MEMBERS */", uniform_members);
-			s = s.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", tex_defines);
-			s = s.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
-			s = s.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
-			si.ch_src = s;
-		}
+		CustomHitGroupCode code;
+		_make_custom_hit_group_code(entry, code);
+		si.ch_src = _apply_custom_hit_group_code(ctx.ch_template, code);
 		// Per-HG any-hit: alpha-clip materials need it for scissor, blend
 		// transparents need it for exact peel/accumulation evaluation.
 		if (si.has_custom_any_hit) {
-			String s = ctx.ah_template;
-			s = s.replace("/* RT_CUSTOM_FRAGMENT_GLOBALS */", entry.fragment_globals);
-			s = s.replace("/* RT_CUSTOM_FRAGMENT_FUNCTION */", fragment_function);
-			s = s.replace("/* RT_CUSTOM_UNIFORM_MEMBERS */", uniform_members);
-			s = s.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", tex_defines);
-			s = s.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
-			s = s.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
-			si.ah_src = s;
+			si.ah_src = _apply_custom_hit_group_code(ctx.ah_template, code);
 		}
 		if (entry.is_procedural && !ctx.is_template.is_empty()) {
 			String s = ctx.is_template;
 			s = s.replace("/* RT_CUSTOM_INTERSECTION_GLOBALS */", entry.intersection_globals);
 			s = s.replace("/* RT_CUSTOM_INTERSECTION_CODE */", entry.intersection_code);
-			s = s.replace("/* RT_CUSTOM_UNIFORM_MEMBERS */", uniform_members);
-			s = s.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", tex_defines);
+			s = s.replace("/* RT_CUSTOM_UNIFORM_MEMBERS */", code.uniform_members);
+			s = s.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", code.tex_defines);
 			si.is_src = s;
 		}
 	}

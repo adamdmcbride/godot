@@ -32,13 +32,16 @@
 
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 
-void BindlessBlock::initialize(RenderingDevice *p_rd) {
+void BindlessBlock::initialize(RenderingDevice *p_rd, RD::TextureType p_type) {
 	ERR_FAIL_NULL(p_rd);
+	ERR_FAIL_COND(p_type != RD::TEXTURE_TYPE_2D && p_type != RD::TEXTURE_TYPE_2D_ARRAY);
 
 	rd = p_rd;
+	texture_type = p_type;
 
-	default_texture = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(
-			RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE);
+	default_texture = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(p_type == RD::TEXTURE_TYPE_2D_ARRAY
+					? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_WHITE
+					: RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE);
 	textures.push_back(default_texture);
 	texture_to_index[default_texture] = 0;
 }
@@ -89,6 +92,12 @@ uint32_t BindlessBlock::add_texture(RID p_texture) {
 	HashMap<RID, uint32_t>::Iterator it = texture_to_index.find(p_texture);
 	if (it != texture_to_index.end()) {
 		return it->value;
+	}
+
+	// The table holds one kind of texture: another kind (a 3D texture, a cubemap) would fail the whole uniform set.
+	if (p_texture != default_texture && rd->texture_get_format(p_texture).texture_type != texture_type) {
+		WARN_PRINT_ONCE("BindlessBlock: a texture of another kind than the table's uses the default texture.");
+		return add_texture(default_texture);
 	}
 
 	if (textures.size() >= MAX_BINDLESS_TEXTURES && free_indices_count == 0) {

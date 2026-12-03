@@ -40,7 +40,8 @@ public:
 
 	uint32_t add_texture(RID p_texture);
 
-	void initialize(RenderingDevice *p_rd);
+	// p_type: the kind of texture of the table (texture2D[] or texture2DArray[] in GLSL).
+	void initialize(RenderingDevice *p_rd, RD::TextureType p_type = RD::TEXTURE_TYPE_2D);
 
 	void begin_frame();
 
@@ -66,6 +67,7 @@ private:
 	LocalVector<uint32_t> free_indices;
 	uint32_t free_indices_count = 0; // logical top to avoid resize of free_indices array
 	RID default_texture;
+	RD::TextureType texture_type = RD::TEXTURE_TYPE_2D;
 	RID uniform_set;
 	bool needs_refinalize = false;
 	uint64_t version = 0;

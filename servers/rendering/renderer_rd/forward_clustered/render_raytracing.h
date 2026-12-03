@@ -151,6 +151,12 @@ static_assert(sizeof(RT_InstanceMotionData) == 48, "RT_InstanceMotionData must b
 struct alignas(16) RT_MaterialData {
 	// Bits of the bindless texture index (GLSL rt_texture_index()) in every *_texture; 0 = white.
 	static constexpr uint32_t TEXTURE_INDEX_BITS = 24;
+	// The compute path tracer (SceneShaderRaytracing::uses_compute_trace()) has no shader binding table, so it picks a
+	// custom material's hit group from these bytes (GLSL rt_material_hit_group()); 0 = StandardMaterial3D.
+	void set_hit_group(uint32_t p_hit_group) {
+		normal_texture.hit_group_low = p_hit_group & 0xFFu;
+		emission_texture.hit_group_high = (p_hit_group >> 8) & 0xFFu;
+	}
 
 	struct {
 		uint32_t index : TEXTURE_INDEX_BITS;
@@ -158,7 +164,7 @@ struct alignas(16) RT_MaterialData {
 	} albedo_texture;
 	struct {
 		uint32_t index : TEXTURE_INDEX_BITS;
-		uint32_t unused : 8;
+		uint32_t hit_group_low : 8; // Low byte of the hit group (RTMaterialData::rt_sbt_offset), see set_hit_group().
 	} normal_texture;
 	struct { // texture_roughness, or texture_orm for ORMMaterial3D.
 		uint32_t index : TEXTURE_INDEX_BITS;
@@ -166,7 +172,7 @@ struct alignas(16) RT_MaterialData {
 	} roughness_texture;
 	struct {
 		uint32_t index : TEXTURE_INDEX_BITS;
-		uint32_t unused : 8;
+		uint32_t hit_group_high : 8; // High byte of the hit group.
 	} emission_texture;
 	float albedo_color[4];
 	float emission_color[3];
@@ -1123,6 +1129,8 @@ class RenderRaytracing {
 	RenderForwardClustered *owner = nullptr;
 	SceneShaderRaytracing *shader = nullptr;
 	BindlessBlock *bindless_block = nullptr;
+	BindlessBlock *bindless_array_block = nullptr; // 2D arrays of custom materials (compute path tracer only, set 2).
+	RID bindless_array_uniform_set;
 
 	RID bindless_uniform_set;
 
@@ -1566,6 +1574,7 @@ public:
 	SceneShaderRaytracing *get_shader() const { return shader; }
 
 	RID get_bindless_uniform_set() const { return bindless_uniform_set; }
+	RID get_bindless_array_uniform_set() const { return bindless_array_uniform_set; }
 	BindlessBlock *get_bindless_block() const { return bindless_block; }
 	RID get_mat_ubo_pool_buffer() const { return mat_ubo_pool_buffer; }
 	// Storage buffer of RTMaterialTable; null before the first view was finalized.

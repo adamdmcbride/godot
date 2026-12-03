@@ -432,6 +432,7 @@ public:
 		ShaderLanguage::ShaderNode::Uniform::Hint hint = ShaderLanguage::ShaderNode::Uniform::HINT_NONE;
 		bool use_color = false;
 		bool is_global = false;
+		bool is_array = false; // sampler2DArray: an index into the 2D array table (compute form only).
 		uint32_t buffer_offset = 0; // Stored as bindless index in UBO
 	};
 
@@ -533,11 +534,33 @@ public:
 	// Compute form of the path tracer (ray queries), for devices without ray-tracing pipelines (Metal):
 	// one compute pipeline per rt_flags variant; custom materials become functions of that shader.
 	static bool uses_compute_trace();
-	struct ComputeBundle {
+	// A compute pipeline being made: sources on the render thread, compiled on a worker or inline.
+	struct ComputeBuild {
+		uint32_t rt_flags = 0;
+		uint32_t new_slots = 0;
+		Vector<String> sources; // Stages; the compute stage is composed from base_source and slots.
+		String base_source;
+		struct Slot {
+			uint32_t index = 0;
+			String functions; // The material's copy of the RT_CS_HIT_GROUP region.
+			String closest_hit_case;
+			String any_hit_case;
+		};
+		LocalVector<Slot> slots;
+		LocalVector<uint32_t> failed; // Slots that do not compile.
+		LocalVector<bool> slot_ready;
 		RID shader;
 		RID pipeline;
-		uint32_t slot_count = 0; // hit_group_slots baked into this pipeline.
-		LocalVector<bool> slot_ready;
+		WorkerThreadPool::TaskID worker_id = WorkerThreadPool::INVALID_TASK_ID;
+		SafeFlag done;
+	};
+	struct ComputeBundle {
+		ComputeBuild *building = nullptr; // A rebuild compiling on a worker (async_shader_compilation).
+		RID layout_shader; // The first shader of the variant, kept for uniform sets: every rebuild has its layout.
+		RID shader; // The shader of the current pipeline (layout_shader until custom materials arrive).
+		RID pipeline;
+		uint32_t slot_count = 0; // hit_group_slots considered by the current pipeline.
+		LocalVector<bool> slot_ready; // Slots with a hit group in the current pipeline (0 always).
 	};
 	const ComputeBundle &ensure_compute_bundle(uint32_t p_rt_flags);
 	RID get_compute_pipeline(uint32_t p_rt_flags) { return ensure_compute_bundle(p_rt_flags).pipeline; }
@@ -547,7 +570,7 @@ public:
 	RID get_pipeline_base_shader(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).base_shader; }
 
 	// Uniform set layout shader (same as base_shader).
-	RID get_pipeline_shader_rd(uint32_t p_rt_flags) { return uses_compute_trace() ? ensure_compute_bundle(p_rt_flags).shader : ensure_pipeline_bundle(p_rt_flags).base_shader; }
+	RID get_pipeline_shader_rd(uint32_t p_rt_flags) { return uses_compute_trace() ? ensure_compute_bundle(p_rt_flags).layout_shader : ensure_pipeline_bundle(p_rt_flags).base_shader; }
 
 private:
 	// Source-hash slot management.
@@ -583,7 +606,24 @@ private:
 	SceneRaytracingComputeShaderRD compute_shader;
 	RID compute_shader_version;
 	HashMap<uint32_t, ComputeBundle> compute_bundles;
-	bool _build_compute_bundle(uint32_t p_rt_flags, ComputeBundle &r_bundle);
+	bool _prepare_compute_build(uint32_t p_rt_flags, ComputeBundle &r_bundle, ComputeBuild &r_build);
+	void _compile_compute_build(ComputeBuild *p_build);
+	static void _compile_compute_build_static(void *p_build);
+	void _finish_compute_build(ComputeBundle &r_bundle, ComputeBuild *p_build);
+	void _compute_hit_groups(const String &p_source, uint32_t p_slot_count, ComputeBuild &r_build) const;
+	static String _compose_compute_source(const String &p_base, const LocalVector<ComputeBuild::Slot> &p_slots, const LocalVector<bool> &p_include);
+
+	// What a custom material puts in the /* RT_CUSTOM_* */ markers of the hit group templates.
+	struct CustomHitGroupCode {
+		String fragment_globals;
+		String fragment_function;
+		String uniform_members;
+		String tex_defines;
+		String vertex_function;
+		String vertex_call;
+	};
+	static void _make_custom_hit_group_code(const CustomShaderEntry &entry, CustomHitGroupCode &r_code);
+	static String _apply_custom_hit_group_code(const String &p_template, const CustomHitGroupCode &p_code);
 	void _free_compute_bundles();
 
 	bool _ensure_variant_compile_context(uint32_t p_rt_flags);

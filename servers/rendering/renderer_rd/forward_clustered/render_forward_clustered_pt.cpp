@@ -492,6 +492,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			if (bindless_set.is_valid()) {
 				RD::get_singleton()->compute_list_bind_uniform_set(compute_list, bindless_set, 1);
 			}
+			RID bindless_array_set = raytracing->get_bindless_array_uniform_set();
+			if (bindless_array_set.is_valid()) {
+				RD::get_singleton()->compute_list_bind_uniform_set(compute_list, bindless_array_set, 2);
+			}
 			RD::get_singleton()->compute_list_dispatch_threads(compute_list, rt_size.width, rt_size.height, 1);
 			RD::get_singleton()->compute_list_end();
 		} else {

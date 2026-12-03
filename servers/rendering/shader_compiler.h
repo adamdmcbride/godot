@@ -61,6 +61,7 @@ public:
 
 		HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> *uniforms = nullptr;
 		String discard_replacement;
+		bool texture_bias_disabled = false; // texture() drops its LOD bias (stages without implicit LOD).
 	};
 
 	struct GeneratedCode {

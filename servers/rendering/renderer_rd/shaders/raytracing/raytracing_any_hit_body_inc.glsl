@@ -1,5 +1,10 @@
 // Body of the any-hit stage of scene_raytracing_raygen.glsl, as a function. The ray-tracing pipeline
 // calls it from that stage's main(); scene_raytracing_compute.glsl calls it from rt_cs_trace() (ray queries).
+// The alpha comes from raytracing_any_hit_material_inc.glsl.
+
+#ifndef RT_ANY_HIT_MATERIAL
+#define RT_ANY_HIT_MATERIAL rt_any_hit_material
+#endif
 
 
 void rt_any_hit_main() {
@@ -20,51 +25,7 @@ void rt_any_hit_main() {
 	vec3 hit_tint = vec3(1.0);
 	float scissor_threshold = -1.0;
 
-#ifdef RT_CUSTOM_HIT_GROUP
-	// Compute hit data inline (cannot include closest_hit_common_inc here).
-	uint rt_geometry_idx = geometry_idx;
-	vec2 rt_uv = fetch_uv(geom, i0, i1, i2, bary);
-	vec2 rt_uv2 = fetch_uv2(geom, i0, i1, i2, bary);
-	TBNResult ah_tbn = fetch_tbn(geom, i0, i1, i2, bary);
-
-	mat3 model_rotation = mat3(RT_OBJECT_TO_WORLD);
-	mat3 normal_matrix = mat3(
-			normalize(model_rotation[0]),
-			normalize(model_rotation[1]),
-			normalize(model_rotation[2]));
-
-	vec3 rt_normal = normalize(normal_matrix * ah_tbn.normal);
-	vec3 rt_tangent = normalize(normal_matrix * ah_tbn.tangent);
-	vec3 rt_bitangent = cross(rt_normal, rt_tangent) * ah_tbn.bitangent_sign;
-
-	bool rt_front_face = rt_triangle_front_facing(geom);
-	rt_normal = rt_side_checked_normal(geom, rt_normal, rt_front_face);
-
-	vec3 rt_hit_pos = RT_WORLD_RAY_ORIGIN + RT_WORLD_RAY_DIRECTION * RT_HIT_T;
-	vec4 rt_color = fetch_color(geom, i0, i1, i2, bary);
-
-#include "raytracing_custom_fragment_inc.glsl"
-
-	hit_alpha = alpha;
-	hit_tint = clamp(albedo, vec3(0.0), vec3(1.0));
-	scissor_threshold = alpha_scissor_threshold;
-#else
-	// HG0: StandardMaterial3D alpha evaluation.
-	{
-		vec3 world_pos = RT_WORLD_RAY_ORIGIN + RT_WORLD_RAY_DIRECTION * RT_HIT_T;
-		vec3 world_normal = vec3(0.0, 1.0, 0.0);
-		if ((mat.flags & RT_MAT_FLAG_TRIPLANAR) != 0u) {
-			// Only triplanar needs a normal, and fetching the frame is not free.
-			TBNResult ah_tbn = fetch_tbn(geom, i0, i1, i2, bary);
-			world_normal = normalize(mat3(RT_OBJECT_TO_WORLD) * ah_tbn.normal);
-		}
-
-		MaterialUV muv = material_uv_from_world(mat, geom, fetch_uv(geom, i0, i1, i2, bary), world_pos, world_normal);
-		vec4 albedo_tex = material_uv_sample(mat.albedo_texture, muv, mat.flags);
-		hit_alpha = albedo_tex.a * mat.albedo_color.a;
-		hit_tint = clamp(albedo_tex.rgb * mat.albedo_color.rgb, vec3(0.0), vec3(1.0));
-	}
-#endif
+	RT_ANY_HIT_MATERIAL(geometry_idx, geom, mat, i0, i1, i2, bary, hit_alpha, hit_tint, scissor_threshold);
 	hit_alpha = rt_entry_alpha(mat, hit_alpha, scissor_threshold >= 0.0 ? scissor_threshold : 0.5);
 
 	uint blend_class = (mat.flags & RT_MAT_BLEND_CLASS_MASK) >> RT_MAT_BLEND_CLASS_SHIFT;

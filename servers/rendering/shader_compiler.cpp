@@ -1273,6 +1273,9 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 					bool is_normal_roughness_texture = false;
 
 					for (int i = 1; i < onode->arguments.size(); i++) {
+						if (i == 3 && texture_func_simple && p_actions.texture_bias_disabled) {
+							break; // texture(sampler, uv, bias)
+						}
 						if (i > 1) {
 							code += ", ";
 						}

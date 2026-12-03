@@ -481,6 +481,10 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 	// Initialized eagerly: vertex captures resolve materials before build_tlas() runs prepare_frame().
 	bindless_block = memnew(BindlessBlock);
 	bindless_block->initialize(RD::get_singleton());
+	if (SceneShaderRaytracing::uses_compute_trace()) {
+		bindless_array_block = memnew(BindlessBlock);
+		bindless_array_block->initialize(RD::get_singleton(), RD::TEXTURE_TYPE_2D_ARRAY);
+	}
 #ifdef RT_VALIDATION_ENABLED
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "rendering/pathtracing/debug/strict_validation"), false);
 #endif
@@ -513,6 +517,10 @@ RenderRaytracing::~RenderRaytracing() {
 	if (bindless_block) {
 		memdelete(bindless_block);
 		bindless_block = nullptr;
+	}
+	if (bindless_array_block) {
+		memdelete(bindless_array_block);
+		bindless_array_block = nullptr;
 	}
 	if (shader) {
 		memdelete(shader);
@@ -1205,6 +1213,9 @@ void RenderRaytracing::prepare_frame() {
 	cache_misses = 0;
 
 	bindless_block->begin_frame();
+	if (bindless_array_block) {
+		bindless_array_block->begin_frame();
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -3116,6 +3127,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 
 	if (!mat_data->is_custom_shader) {
 		mat_data->rt_sbt_offset = 0;
+		mat.set_hit_group(0);
 		// Switched away from a custom shader: uniform storage is dead.
 		if (mat_data->uniform_pool_slot != UINT32_MAX) {
 			mat_ubo_pool_release(mat_data->uniform_pool_slot);
@@ -3125,6 +3137,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 	} else {
 		uint32_t shader_id = material_storage->material_get_shader_id(p_material_rid);
 		mat_data->rt_sbt_offset = SceneShaderRaytracing::get_singleton()->register_custom_shader(shader_id, p_material_rid);
+		mat.set_hit_group(mat_data->rt_sbt_offset);
 
 		const SceneShaderRaytracing::CustomShaderEntry *cse =
 				SceneShaderRaytracing::get_singleton()->get_custom_shader_entry(mat_data->rt_sbt_offset);
@@ -3164,13 +3177,17 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 			for (int ti = 0; ti < cse->texture_uniforms.size(); ti++) {
 				const SceneShaderRaytracing::TextureUniformInfo &tui = cse->texture_uniforms[ti];
 				uint32_t bindless_idx = 0;
+				BindlessBlock *table = tui.is_array ? bindless_array_block : bindless_block;
+				if (!table) {
+					continue; // A 2D array in the pipeline form: its hit group does not compile.
+				}
 
 				if (tui.is_global) {
 					RID tex_rid = material_storage->global_shader_uniform_get_texture(tui.name);
 					if (tex_rid.is_valid()) {
 						RID rd_tex = ts->texture_get_rd_texture(tex_rid, tui.use_color);
 						if (rd_tex.is_valid()) {
-							bindless_idx = bindless_block->add_texture(rd_tex);
+							bindless_idx = table->add_texture(rd_tex);
 						}
 					}
 				} else {
@@ -3180,7 +3197,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 						if (tex_rid.is_valid()) {
 							RID rd_tex = ts->texture_get_rd_texture(tex_rid, tui.use_color);
 							if (rd_tex.is_valid()) {
-								bindless_idx = bindless_block->add_texture(rd_tex);
+								bindless_idx = table->add_texture(rd_tex);
 							}
 						}
 					}
@@ -3207,7 +3224,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 							break;
 					}
 					if (default_tex.is_valid()) {
-						bindless_idx = bindless_block->add_texture(default_tex);
+						bindless_idx = table->add_texture(default_tex);
 					}
 				}
 
@@ -3231,7 +3248,9 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 			// just buffer_update an existing slot - O(1), no driver allocation,
 			// no per-frame storage_buffer_create cost.
 			bool used_pool = false;
-			if (cse->uniform_total_size <= MAT_UBO_POOL_SLOT_SIZE) {
+			// The compute path tracer (Metal) reads zeros or stale memory from pool slots written with buffer_update
+			// (a buffer read only through its address); per-material buffers made with their data read correctly.
+			if (cse->uniform_total_size <= MAT_UBO_POOL_SLOT_SIZE && !SceneShaderRaytracing::uses_compute_trace()) {
 				if (mat_data->uniform_pool_slot == UINT32_MAX) {
 					mat_data->uniform_pool_slot = mat_ubo_pool_allocate();
 				}
@@ -3253,11 +3272,13 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 				const char *reason = (cse->uniform_total_size > MAT_UBO_POOL_SLOT_SIZE)
 						? "uniform size exceeds slot"
 						: "pool exhausted";
-				WARN_PRINT_ONCE(vformat(
-						"RT Material UBO falling back to dedicated buffer (%s): "
-						"sbt_offset=%u, uniform_total_size=%u, slot_size=%u.",
-						String(reason), mat_data->rt_sbt_offset,
-						cse->uniform_total_size, MAT_UBO_POOL_SLOT_SIZE));
+				if (!SceneShaderRaytracing::uses_compute_trace()) {
+					WARN_PRINT_ONCE(vformat(
+							"RT Material UBO falling back to dedicated buffer (%s): "
+							"sbt_offset=%u, uniform_total_size=%u, slot_size=%u.",
+							String(reason), mat_data->rt_sbt_offset,
+							cse->uniform_total_size, MAT_UBO_POOL_SLOT_SIZE));
+				}
 
 				if (mat_data->uniform_pool_slot != UINT32_MAX) {
 					mat_ubo_pool_release(mat_data->uniform_pool_slot);
@@ -6046,6 +6067,11 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		if (bindless_block && bindless_block->is_initialized()) {
 			bindless_block->finalize(shader_rd, 1);
 			bindless_uniform_set = bindless_block->get_uniform_set();
+		}
+		// === SET 2: Bindless 2D arrays (compute form) ===
+		if (bindless_array_block) {
+			bindless_array_block->finalize(shader_rd, 2);
+			bindless_array_uniform_set = bindless_array_block->get_uniform_set();
 		}
 	}
 

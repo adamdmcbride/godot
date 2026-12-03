@@ -171,6 +171,7 @@ vec2 rt_prefiltered_dfg(float p_roughness, float p_NdotV) {
 // ============================================================================
 // MAIN
 // ============================================================================
+#include "raytracing_closest_hit_material_inc.glsl"
 #include "raytracing_closest_hit_body_inc.glsl"
 
 void main() {
@@ -240,6 +241,7 @@ layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
 #include "raytracing_custom_globals_inc.glsl"
 #endif
 
+#include "raytracing_any_hit_material_inc.glsl"
 #include "raytracing_any_hit_body_inc.glsl"
 
 void main() {

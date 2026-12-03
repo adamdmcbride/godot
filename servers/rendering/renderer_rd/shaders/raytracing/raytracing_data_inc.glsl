@@ -145,6 +145,12 @@ struct MaterialData {
 	float emission_indirect; // BaseMaterial3D emission_indirect_energy, see MaterialResult::emission_indirect.
 };
 
+// Hit group of a material for the compute path tracer: bits 24-31 of normal_texture (low) and emission_texture
+// (high), see C++ RT_MaterialData::set_hit_group(). 0 = StandardMaterial3D.
+uint rt_material_hit_group(MaterialData p_mat) {
+	return (p_mat.normal_texture >> RT_TEXTURE_INDEX_BITS) | ((p_mat.emission_texture >> RT_TEXTURE_INDEX_BITS) << 8u);
+}
+
 // Bindless index of a MaterialData *_texture.
 uint rt_texture_index(uint p_texture) {
 	return p_texture & RT_TEXTURE_INDEX_MASK;
