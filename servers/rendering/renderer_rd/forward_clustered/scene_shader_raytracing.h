@@ -34,6 +34,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h" // IWYU pragma: keep
+#include "servers/rendering/renderer_rd/shaders/raytracing/scene_raytracing_compute.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/scene_raytracing_raygen.glsl.gen.h"
 #include "servers/rendering/rendering_server.h"
 
@@ -529,12 +530,24 @@ public:
 
 	const PipelineBundle &ensure_pipeline_bundle(uint32_t p_rt_flags);
 
+	// Compute form of the path tracer (ray queries), for devices without ray-tracing pipelines (Metal):
+	// one compute pipeline per rt_flags variant; custom materials become functions of that shader.
+	static bool uses_compute_trace();
+	struct ComputeBundle {
+		RID shader;
+		RID pipeline;
+		uint32_t slot_count = 0; // hit_group_slots baked into this pipeline.
+		LocalVector<bool> slot_ready;
+	};
+	const ComputeBundle &ensure_compute_bundle(uint32_t p_rt_flags);
+	RID get_compute_pipeline(uint32_t p_rt_flags) { return ensure_compute_bundle(p_rt_flags).pipeline; }
+
 	RID get_raytracing_pipeline(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).pipeline; }
 	RID get_hit_sbt(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).hit_sbt; }
 	RID get_pipeline_base_shader(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).base_shader; }
 
 	// Uniform set layout shader (same as base_shader).
-	RID get_pipeline_shader_rd(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).base_shader; }
+	RID get_pipeline_shader_rd(uint32_t p_rt_flags) { return uses_compute_trace() ? ensure_compute_bundle(p_rt_flags).shader : ensure_pipeline_bundle(p_rt_flags).base_shader; }
 
 private:
 	// Source-hash slot management.
@@ -566,6 +579,12 @@ private:
 		String is_template;
 	};
 	HashMap<uint32_t, VariantCompileContext> variant_compile_contexts;
+
+	SceneRaytracingComputeShaderRD compute_shader;
+	RID compute_shader_version;
+	HashMap<uint32_t, ComputeBundle> compute_bundles;
+	bool _build_compute_bundle(uint32_t p_rt_flags, ComputeBundle &r_bundle);
+	void _free_compute_bundles();
 
 	bool _ensure_variant_compile_context(uint32_t p_rt_flags);
 

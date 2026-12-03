@@ -6,9 +6,64 @@
 
 #define MAX_VIEWS 2
 
+// Ray-tracing built-ins. The pipeline stages read gl_*; the compute form (RT_COMPUTE_TRACE, ray queries, for
+// devices without ray-tracing pipelines such as Metal) keeps them in globals that rt_cs_trace() sets per hit.
+#ifdef RT_COMPUTE_TRACE
+uvec3 rt_cs_launch_id = uvec3(0u);
+uvec3 rt_cs_launch_size = uvec3(1u);
+vec3 rt_cs_world_ray_origin = vec3(0.0);
+vec3 rt_cs_world_ray_direction = vec3(0.0, 0.0, -1.0);
+float rt_cs_hit_t = 0.0;
+mat4x3 rt_cs_object_to_world = mat4x3(1.0);
+mat4x3 rt_cs_world_to_object = mat4x3(1.0);
+int rt_cs_primitive_id = 0;
+uint rt_cs_hit_kind = 0u;
+int rt_cs_instance_custom_index = 0;
+int rt_cs_geometry_index = 0;
+#define RT_LAUNCH_ID rt_cs_launch_id
+#define RT_LAUNCH_SIZE rt_cs_launch_size
+#define RT_WORLD_RAY_ORIGIN rt_cs_world_ray_origin
+#define RT_WORLD_RAY_DIRECTION rt_cs_world_ray_direction
+#define RT_HIT_T rt_cs_hit_t
+#define RT_OBJECT_TO_WORLD rt_cs_object_to_world
+#define RT_WORLD_TO_OBJECT rt_cs_world_to_object
+#define RT_PRIMITIVE_ID rt_cs_primitive_id
+#define RT_HIT_KIND rt_cs_hit_kind
+#define RT_HIT_KIND_FRONT_FACING_TRIANGLE 0xFEu
+#define RT_HIT_KIND_BACK_FACING_TRIANGLE 0xFFu
+#define RT_INSTANCE_CUSTOM_INDEX rt_cs_instance_custom_index
+#define RT_GEOMETRY_INDEX rt_cs_geometry_index
+// Raygen's traces and any-hit's rejection (see scene_raytracing_compute.glsl).
+#define RT_TLAS_OPAQUE 0u
+#define RT_TLAS_TRANSPARENT 1u
+#define RT_TRACE_RAY(m_tlas, m_flags, m_mask, m_origin, m_tmin, m_direction, m_tmax) rt_cs_trace(m_tlas, m_flags, m_mask, m_origin, m_tmin, m_direction, m_tmax)
+#define RT_IGNORE_INTERSECTION \
+	{                          \
+		rt_cs_ignored = true;  \
+		return;                \
+	}
+#else
+#define RT_LAUNCH_ID gl_LaunchIDEXT
+#define RT_LAUNCH_SIZE gl_LaunchSizeEXT
+#define RT_WORLD_RAY_ORIGIN gl_WorldRayOriginEXT
+#define RT_WORLD_RAY_DIRECTION gl_WorldRayDirectionEXT
+#define RT_HIT_T gl_HitTEXT
+#define RT_OBJECT_TO_WORLD gl_ObjectToWorldEXT
+#define RT_WORLD_TO_OBJECT gl_WorldToObjectEXT
+#define RT_PRIMITIVE_ID gl_PrimitiveID
+#define RT_HIT_KIND gl_HitKindEXT
+#define RT_HIT_KIND_FRONT_FACING_TRIANGLE gl_HitKindFrontFacingTriangleEXT
+#define RT_INSTANCE_CUSTOM_INDEX gl_InstanceCustomIndexEXT
+#define RT_GEOMETRY_INDEX gl_GeometryIndexEXT
+#define RT_TLAS_OPAQUE tlas
+#define RT_TLAS_TRANSPARENT tlas_transparent
+#define RT_TRACE_RAY(m_tlas, m_flags, m_mask, m_origin, m_tmin, m_direction, m_tmax) traceRayEXT(m_tlas, m_flags, m_mask, 0, 0, 0, m_origin, m_tmin, m_direction, m_tmax, 0)
+#define RT_IGNORE_INTERSECTION ignoreIntersectionEXT
+#endif
+
 // Per-geometry entry (geometries, materials, motion) of a hit. A TLAS instance's custom index is its
 // first entry; multi-geometry BLASes store one entry per geometry, in geometry order.
-#define RT_HIT_GEOMETRY_IDX (gl_InstanceCustomIndexEXT + gl_GeometryIndexEXT)
+#define RT_HIT_GEOMETRY_IDX (RT_INSTANCE_CUSTOM_INDEX + RT_GEOMETRY_INDEX)
 #define RT_RQ_GEOMETRY_IDX(m_rq, m_committed) uint(rayQueryGetIntersectionInstanceCustomIndexEXT(m_rq, m_committed) + rayQueryGetIntersectionGeometryIndexEXT(m_rq, m_committed))
 
 #ifndef PI

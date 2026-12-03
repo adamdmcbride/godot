@@ -184,7 +184,7 @@ bool rt_decals_enabled_for_path(uint p_packed_bounces_flags) {
 void rt_decal_debug_overlap(uint p_total) {
 	const vec3 colors[RT_DECAL_MAX_OVERLAP + 1] = vec3[](vec3(0.0), vec3(0.0, 1.0, 0.0), vec3(1.0, 1.0, 0.0), vec3(1.0, 0.5, 0.0), vec3(1.0, 0.0, 0.0));
 	PathState ps = path_unpack(payload);
-	ps.hit_t = gl_HitTEXT;
+	ps.hit_t = RT_HIT_T;
 	ps.radiance = p_total > uint(RT_DECAL_MAX_OVERLAP) ? vec3(1.0, 0.0, 1.0) : colors[p_total];
 	ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
 	path_pack(payload, ps);

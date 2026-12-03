@@ -44,7 +44,7 @@ HitData compute_hit_data() {
 	h.uv2 = attrs.uv2;
 	h.color = attrs.color;
 
-	mat3 model_rotation = mat3(gl_ObjectToWorldEXT);
+	mat3 model_rotation = mat3(RT_OBJECT_TO_WORLD);
 	mat3 normal_matrix = mat3(
 			normalize(model_rotation[0]),
 			normalize(model_rotation[1]),
@@ -60,7 +60,7 @@ HitData compute_hit_data() {
 		h.tangent = normalize(normal_matrix * obj_tangent);
 		h.bitangent = cross(h.geometry_normal, h.tangent);
 
-		h.is_front_face = (dot(h.geometry_normal, -gl_WorldRayDirectionEXT) > 0.0);
+		h.is_front_face = (dot(h.geometry_normal, -RT_WORLD_RAY_DIRECTION) > 0.0);
 		if (!h.is_front_face) {
 			h.geometry_normal = -h.geometry_normal;
 		}
@@ -77,7 +77,7 @@ HitData compute_hit_data() {
 		h.geometry_normal = rt_side_checked_normal(geom, h.geometry_normal, h.is_front_face);
 	}
 
-	h.hit_pos = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
+	h.hit_pos = RT_WORLD_RAY_ORIGIN + RT_WORLD_RAY_DIRECTION * RT_HIT_T;
 
 	return h;
 }
@@ -97,7 +97,7 @@ vec3 apply_normal_map(HitData h, vec3 tangent_space_normal, float normal_map_dep
 // ============================================================================
 
 void rt_store_ndc_depth(vec3 hit_pos) {
-	imageStore(rt_depth_image, ivec2(gl_LaunchIDEXT.xy), vec4(rt_ndc_depth(hit_pos)));
+	imageStore(rt_depth_image, ivec2(RT_LAUNCH_ID.xy), vec4(rt_ndc_depth(hit_pos)));
 }
 
 // Write NDC depth for primary ray hits (bounce 0, sample 0 only).
@@ -169,7 +169,7 @@ vec3 rt_prev_world_pos(uint p_geometry_idx, vec3 p_prev_obj_pos, mat4 p_object_t
 vec3 rt_hit_prev_world_pos(vec3 hit_pos) {
 	uint geom_idx = RT_HIT_GEOMETRY_IDX;
 	GeometryData geom = geometries[geom_idx];
-	vec3 prev_obj_pos = (mat4(gl_WorldToObjectEXT) * vec4(hit_pos, 1.0)).xyz;
+	vec3 prev_obj_pos = (mat4(RT_WORLD_TO_OBJECT) * vec4(hit_pos, 1.0)).xyz;
 
 #ifdef ENABLE_INTERSECTION_SHADERS
 	if ((geom.flags & FLAG_PROCEDURAL) != 0u) {
@@ -177,14 +177,14 @@ vec3 rt_hit_prev_world_pos(vec3 hit_pos) {
 	}
 #endif
 #ifdef RT_HIT_ATTRIBS_DECLARED
-	prev_obj_pos = rt_prev_triangle_object_pos(geom, gl_PrimitiveID, attribs, prev_obj_pos);
+	prev_obj_pos = rt_prev_triangle_object_pos(geom, RT_PRIMITIVE_ID, attribs, prev_obj_pos);
 #endif
 
-	return rt_prev_world_pos(geom_idx, prev_obj_pos, mat4(gl_ObjectToWorldEXT));
+	return rt_prev_world_pos(geom_idx, prev_obj_pos, mat4(RT_OBJECT_TO_WORLD));
 }
 
 void rt_store_velocity(vec3 hit_pos) {
-	imageStore(rt_velocity_image, ivec2(gl_LaunchIDEXT.xy), vec4(rt_motion_vector(hit_pos, rt_hit_prev_world_pos(hit_pos)), 0.0, 0.0));
+	imageStore(rt_velocity_image, ivec2(RT_LAUNCH_ID.xy), vec4(rt_motion_vector(hit_pos, rt_hit_prev_world_pos(hit_pos)), 0.0, 0.0));
 }
 
 // Write motion vectors for primary ray hits (bounce 0, sample 0 only).
@@ -263,7 +263,7 @@ void apply_segment_fog(float segment_dist, uint mat_flags, bool camera_segment, 
 		return;
 	}
 
-	vec3 world_hit = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * segment_dist;
+	vec3 world_hit = RT_WORLD_RAY_ORIGIN + RT_WORLD_RAY_DIRECTION * segment_dist;
 	vec4 fog = rt_fog_at(world_hit, rt_world_to_view(world_hit), camera_segment);
 	radiance += throughput * fog.rgb;
 	throughput *= fog.a;
@@ -347,7 +347,7 @@ vec3 debug_directional_shadow_blocker(vec3 p_geometry_normal, uint p_receiver_sh
 		return vec3(0.1);
 	}
 
-	vec3 origin = offset_ray_origin(gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT, p_geometry_normal);
+	vec3 origin = offset_ray_origin(RT_WORLD_RAY_ORIGIN + RT_WORLD_RAY_DIRECTION * RT_HIT_T, p_geometry_normal);
 	vec3 transmittance = vec3(1.0);
 	rayQueryEXT rq;
 	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsNoOpaqueEXT, RT_SHADOW_GROUPS_MASK & p_receiver_shadow_mask, origin, 0.001, to_sun, 10000.0);
@@ -417,7 +417,7 @@ vec3 debug_dynamic_geometry(uint p_state, vec3 p_albedo, float p_NdotV) {
 // Reports a transparency peel layer of p_color, like shade_and_bounce does: raygen composites it over what's behind.
 void debug_dynamic_geometry_peel(inout PathState r_ps, vec3 p_color, float p_alpha) {
 	float opacity = clamp(p_alpha, RT_DYNAMIC_GEOMETRY_MIN_OPACITY, RT_DYNAMIC_GEOMETRY_MAX_OPACITY);
-	r_ps.hit_t = gl_HitTEXT;
+	r_ps.hit_t = RT_HIT_T;
 	r_ps.radiance += r_ps.throughput * opacity * p_color;
 	r_ps.packed_bounces_flags = set_peel_alpha(r_ps.packed_bounces_flags, opacity) & ~PEEL_HAS_CONTINUATION_FLAG;
 	path_pack(payload, r_ps);
@@ -439,24 +439,24 @@ MaterialDebugInputs debug_material_inputs(HitData p_h, MaterialResult p_m, vec3 
 	inputs.metallic = p_m.metalness;
 	inputs.specular = p_m.specular;
 	inputs.emission = p_m.emissive;
-	inputs.NdotV = max(dot(p_m.normal, -gl_WorldRayDirectionEXT), 0.0001);
+	inputs.NdotV = max(dot(p_m.normal, -RT_WORLD_RAY_DIRECTION), 0.0001);
 	inputs.front_facing = p_h.is_front_face;
-	inputs.depth = gl_HitTEXT / (scene_data_block.data.z_far - scene_data_block.data.z_near);
+	inputs.depth = RT_HIT_T / (scene_data_block.data.z_far - scene_data_block.data.z_near);
 	return inputs;
 }
 
 void debug_visualize(int vis_mode, MaterialDebugInputs dbg, float alpha) {
 	PathState ps = path_unpack(payload);
-	vec3 V = -gl_WorldRayDirectionEXT;
+	vec3 V = -RT_WORLD_RAY_DIRECTION;
 
 	if (material_debug_is_material_mode(vis_mode)) {
 		ps.radiance = material_debug_color(vis_mode, dbg);
 	} else if (vis_mode == 1) {
 		if (get_total_bounces(ps.packed_bounces_flags) == 0u) {
 			ps.packed_bounces_flags = inc_total_bounce(ps.packed_bounces_flags);
-			ps.hit_t = gl_HitTEXT;
+			ps.hit_t = RT_HIT_T;
 			ps.offset_normal = dbg.geometry_normal;
-			ps.next_ray_dir = reflect(gl_WorldRayDirectionEXT, dbg.geometry_normal);
+			ps.next_ray_dir = reflect(RT_WORLD_RAY_DIRECTION, dbg.geometry_normal);
 			path_pack(payload, ps);
 			return;
 		} else {
@@ -467,16 +467,16 @@ void debug_visualize(int vis_mode, MaterialDebugInputs dbg, float alpha) {
 			if (dbg.roughness < MAX_DENOISER_SPECULAR_HIT_THRESHOLD) {
 				ps.packed_bounces_flags = inc_total_bounce(ps.packed_bounces_flags);
 				ps.radiance = vec3(0.1, 0.1, 0.4);
-				ps.hit_t = gl_HitTEXT;
+				ps.hit_t = RT_HIT_T;
 				ps.offset_normal = dbg.normal;
-				ps.next_ray_dir = reflect(gl_WorldRayDirectionEXT, dbg.normal);
+				ps.next_ray_dir = reflect(RT_WORLD_RAY_DIRECTION, dbg.normal);
 				path_pack(payload, ps);
 				return;
 			} else {
 				ps.radiance = vec3(0.1, 0.1, 0.4);
 			}
 		} else {
-			float spec_hit_t = gl_HitTEXT;
+			float spec_hit_t = RT_HIT_T;
 			float v = clamp(log(spec_hit_t + 1.0) / log(1000.0), 0.0, 1.0);
 			vec3 color;
 			if (v < 0.33) {
@@ -498,7 +498,7 @@ void debug_visualize(int vis_mode, MaterialDebugInputs dbg, float alpha) {
 		}
 		ps.radiance = color;
 	} else if (vis_mode == RT_VIS_VOLUMETRIC_FOG || vis_mode == RT_VIS_VOLUMETRIC_FOG_TRANSMITTANCE) {
-		vec3 world_hit = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
+		vec3 world_hit = RT_WORLD_RAY_ORIGIN + RT_WORLD_RAY_DIRECTION * RT_HIT_T;
 		ps.radiance = rt_volumetric_fog_debug(vis_mode, rt_volumetric_fog_at(world_hit, rt_world_to_view(world_hit)));
 	} else if (vis_mode == 22) {
 		// BRDF below-hemisphere fallback visualization. Reflects the two-layer
@@ -770,7 +770,7 @@ void dlss_rr_guide_hit(HitData h, MaterialResult m, vec3 N, vec3 V, float NdotV,
 	gs.throughput = vec3(0.0);
 	gs.packed_bounces_flags = p_flags | GUIDE_RESULT_FLAG | (mirror ? GUIDE_MIRROR_FLAG : 0u);
 	gs.rng_state = 0u;
-	gs.hit_t = gl_HitTEXT;
+	gs.hit_t = RT_HIT_T;
 	gs.offset_normal = h.geometry_normal;
 	gs.next_ray_dir = mirror ? reflect(-V, N) : N;
 	path_pack(payload, gs);
@@ -786,7 +786,7 @@ void dlss_rr_guide_hit(HitData h, MaterialResult m, vec3 N, vec3 V, float NdotV,
 // unscaled and takes over normal and roughness by its share of the
 // specular albedo, so its guides stay continuous at any alpha.
 void dlss_rr_composite_peel_guides(HitData h, MaterialResult m, vec3 N, vec3 V, float NdotV, float p_cover, bool p_premultiplied) {
-	ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
+	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
 	float source_weight = p_premultiplied ? 1.0 : p_cover;
 	float behind = 1.0 - p_cover;
 
@@ -825,9 +825,9 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 #endif
 	PathState ps = path_unpack(payload);
 	// Every surface bounds this ray segment, even if it cannot continue the path.
-	ps.hit_t = gl_HitTEXT;
+	ps.hit_t = RT_HIT_T;
 
-	vec3 V = -gl_WorldRayDirectionEXT;
+	vec3 V = -RT_WORLD_RAY_DIRECTION;
 
 	// Clamp shading normal toward geometry at grazing view angles to keep BRDF above the geometry hemisphere.
 	vec3 N = clampShadingNormal(m.normal, h.geometry_normal, V, RT_SHADING_NORMAL_CLAMP_THRESHOLD);
@@ -852,7 +852,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		float continuation_alpha = 0.0;
 		vec3 fogged_throughput = ps.throughput;
 		vec3 branch_fog = vec3(0.0);
-		apply_segment_fog(gl_HitTEXT, mat_flags, get_total_bounces(ps.packed_bounces_flags) == 0u, branch_fog, fogged_throughput);
+		apply_segment_fog(RT_HIT_T, mat_flags, get_total_bounces(ps.packed_bounces_flags) == 0u, branch_fog, fogged_throughput);
 		if (bclass == RT_BLEND_CLASS_MUL) {
 			// Mul contributes no light; its color folds into the scalar T.
 			peel_alpha = clamp(1.0 - luminance(m.albedo), 0.0, 1.0);
@@ -918,7 +918,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	uint diffuse_bounces = get_diffuse_bounces(ps.packed_bounces_flags);
 
 	// Environment fog for this ray segment (before surface contribution).
-	apply_segment_fog(gl_HitTEXT, rt_entry_material_flags(h.geometry_idx), total_bounces == 0u, ps.radiance, ps.throughput);
+	apply_segment_fog(RT_HIT_T, rt_entry_material_flags(h.geometry_idx), total_bounces == 0u, ps.radiance, ps.throughput);
 
 	path_pack(payload, ps);
 	ps.radiance += ps.throughput * shade_local_surface(h, m, N, V, diffuse_bounces > 0u, ps.rng_state);
@@ -928,7 +928,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	// =================================================================
 #ifdef DLSS_RR_ENABLED
 	if (total_bounces == 0u && is_sample_zero(ps.packed_bounces_flags)) {
-		ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
+		ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
 		dlss_rr_store_albedo_guides(m, NdotV);
 		imageStore(dlss_rr_normal_roughness, pixel, vec4(N, m.roughness));
 		vec2 specular_mv = dlss_rr_specular_motion_vector(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), h.geometry_normal, V, m.roughness, RT_VIS_MASK);
@@ -948,9 +948,9 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		// Singular bounce off the replaceable primary mirror: this hit's image across the mirror plane
 		// stands in for the mirror. Exact even though the bounce direction was sampled. A second
 		// mirror leaves the flag set for raygen's walk.
-		vec4 mirror_normal_roughness = imageLoad(dlss_rr_normal_roughness, ivec2(gl_LaunchIDEXT.xy));
+		vec4 mirror_normal_roughness = imageLoad(dlss_rr_normal_roughness, ivec2(RT_LAUNCH_ID.xy));
 		mat3 mirror_xform = dlss_rr_householder(mirror_normal_roughness.xyz);
-		vec3 mirror_pos = gl_WorldRayOriginEXT;
+		vec3 mirror_pos = RT_WORLD_RAY_ORIGIN;
 		dlss_rr_write_replaced_guides(mirror_pos + mirror_xform * (h.hit_pos - mirror_pos),
 				mirror_xform * (rt_hit_prev_world_pos(h.hit_pos) - h.hit_pos), vec3(1.0),
 				DLSSRR_computeDiffuseAlbedo(m.albedo, m.metalness), dlss_rr_compute_specular_albedo(m, NdotV));

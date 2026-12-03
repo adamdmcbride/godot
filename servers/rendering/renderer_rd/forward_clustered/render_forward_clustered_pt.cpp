@@ -474,26 +474,42 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 		// rt_flags was computed at TLAS-build time above and matches what
 		// update_uniform_set used, so pipeline + uniform set stay in sync.
-		RID rt_pipeline = raytracing->get_shader()->get_raytracing_pipeline(rt_flags);
-		if (!rt_pipeline.is_valid()) {
-			ERR_PRINT_ONCE_ED("Failed to get raytracing pipeline. Aborting render.");
-			RD::get_singleton()->draw_command_end_label();
-			return;
-		}
-		RD::RaytracingListID raytracing_list = RD::get_singleton()->raytracing_list_begin();
-		RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(raytracing_list, rt_pipeline);
-		RD::get_singleton()->raytracing_list_bind_uniform_set(raytracing_list, rt_uniform_set, 0);
-
-		// Bindless set 1 can be unset when no bindless textures are live
-		RID bindless_set = raytracing->get_bindless_uniform_set();
-		if (bindless_set.is_valid()) {
-			RD::get_singleton()->raytracing_list_bind_uniform_set(raytracing_list, bindless_set, 1);
-		}
-
 		// Raytracing dispatches at internal (pre-upscale) size
 		Size2i rt_size = rb->get_internal_size();
-		RD::get_singleton()->raytracing_list_trace_rays(raytracing_list, 0, raytracing->get_shader()->get_hit_sbt(rt_flags), rt_size.width, rt_size.height, 1);
-		RD::get_singleton()->raytracing_list_end();
+		// Bindless set 1 can be unset when no bindless textures are live
+		RID bindless_set = raytracing->get_bindless_uniform_set();
+		if (SceneShaderRaytracing::uses_compute_trace()) {
+			// No ray-tracing pipelines (Metal): the same path tracer as a compute shader with ray queries.
+			RID cs_pipeline = raytracing->get_shader()->get_compute_pipeline(rt_flags);
+			if (!cs_pipeline.is_valid()) {
+				ERR_PRINT_ONCE_ED("Failed to get the compute path tracer. Aborting render.");
+				RD::get_singleton()->draw_command_end_label();
+				return;
+			}
+			RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, cs_pipeline);
+			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, rt_uniform_set, 0);
+			if (bindless_set.is_valid()) {
+				RD::get_singleton()->compute_list_bind_uniform_set(compute_list, bindless_set, 1);
+			}
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, rt_size.width, rt_size.height, 1);
+			RD::get_singleton()->compute_list_end();
+		} else {
+			RID rt_pipeline = raytracing->get_shader()->get_raytracing_pipeline(rt_flags);
+			if (!rt_pipeline.is_valid()) {
+				ERR_PRINT_ONCE_ED("Failed to get raytracing pipeline. Aborting render.");
+				RD::get_singleton()->draw_command_end_label();
+				return;
+			}
+			RD::RaytracingListID raytracing_list = RD::get_singleton()->raytracing_list_begin();
+			RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(raytracing_list, rt_pipeline);
+			RD::get_singleton()->raytracing_list_bind_uniform_set(raytracing_list, rt_uniform_set, 0);
+			if (bindless_set.is_valid()) {
+				RD::get_singleton()->raytracing_list_bind_uniform_set(raytracing_list, bindless_set, 1);
+			}
+			RD::get_singleton()->raytracing_list_trace_rays(raytracing_list, 0, raytracing->get_shader()->get_hit_sbt(rt_flags), rt_size.width, rt_size.height, 1);
+			RD::get_singleton()->raytracing_list_end();
+		}
 
 		RD::get_singleton()->draw_command_end_label();
 
@@ -666,11 +682,11 @@ BitField<RSE::RenderingNotReadyReason> RenderForwardClusteredPT::get_not_ready_r
 bool RenderForwardClusteredPT::pathtracing_is_used(RID p_env, RID p_viewport) const {
 	return p_env.is_valid() && environment_get_pathtracing_enabled(p_env) &&
 			(p_viewport.is_null() || RSG::viewport->viewport_get_use_pathtracing(p_viewport)) &&
-			RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE);
+			(RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || SceneShaderRaytracing::uses_compute_trace());
 }
 
 bool RenderForwardClusteredPT::_setup_rt() {
-	if (!RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE)) {
+	if (!RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) && !SceneShaderRaytracing::uses_compute_trace()) {
 		WARN_PRINT_ONCE("Raytracing not supported on this device.");
 		return false;
 	}

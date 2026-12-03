@@ -391,7 +391,16 @@ RendererCompositorRD::RendererCompositorRD() {
 			ERR_PRINT(vformat("Cannot instantiate RenderingDevice-based renderer with renderer type '%s'. Attempting to fallback to the to Forward+ renderer.", rendering_method));
 		}
 #ifdef FORWARD_RD_ENABLED
-		scene = memnew(RendererSceneRenderImplementation::RenderForwardClustered());
+		// The path-traced subclass only where the path tracer can run: ray-tracing pipelines (Vulkan), or ray
+		// queries with device addresses (Metal, compute form). It renders as the stock renderer unless an
+		// Environment turns path tracing on.
+		RenderingDevice *rd = RenderingDevice::get_singleton();
+		if (rd->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) ||
+				(rd->has_feature(RD::SUPPORTS_RAY_QUERY) && rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS))) {
+			scene = memnew(RendererSceneRenderImplementation::RenderForwardClusteredPT());
+		} else {
+			scene = memnew(RendererSceneRenderImplementation::RenderForwardClustered());
+		}
 #endif // FORWARD_RD_ENABLED
 	}
 

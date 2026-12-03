@@ -25,9 +25,9 @@ mat4 rt_view_matrix = transpose(mat4(scene_data_block.data.view_matrix[0],
 
 GeometryData rt_geom = geometries[rt_geometry_idx];
 #ifdef RT_USES_INSTANCE_CUSTOM
-instance_custom = fetch_instance_custom(rt_geom, uint(gl_PrimitiveID));
+instance_custom = fetch_instance_custom(rt_geom, uint(RT_PRIMITIVE_ID));
 #endif
-read_model_matrix = mat4(gl_ObjectToWorldEXT);
+read_model_matrix = mat4(RT_OBJECT_TO_WORLD);
 // Matches the rasterizer's uniform-scale case; instance scale flags that would
 // select the inverse-transpose form are not available to hit shaders.
 model_normal_matrix = mat3(read_model_matrix);
@@ -41,7 +41,7 @@ inv_projection_matrix = scene_data_block.data.inv_projection_matrix;
 read_viewport_size = scene_data_block.data.viewport_size;
 global_time = scene_data_block.data.time;
 
-mat4 rt_world_to_object = mat4(gl_WorldToObjectEXT);
+mat4 rt_world_to_object = mat4(RT_WORLD_TO_OBJECT);
 
 vertex = (rt_world_to_object * vec4(rt_hit_pos, 1.0)).xyz;
 normal = mat3(rt_world_to_object) * rt_normal;
@@ -49,12 +49,12 @@ tangent = mat3(rt_world_to_object) * rt_tangent;
 binormal = mat3(rt_world_to_object) * rt_bitangent;
 uv_interp = rt_uv;
 uv2_interp = rt_uv2;
-color_interp = rt_color * fetch_instance_color(rt_geom, uint(gl_PrimitiveID));
+color_interp = rt_color * fetch_instance_color(rt_geom, uint(RT_PRIMITIVE_ID));
 // VIEW is view-space in the rasterizer; rotate the incoming ray to match.
-view = -normalize(mat3(rt_view_matrix) * gl_WorldRayDirectionEXT);
+view = -normalize(mat3(rt_view_matrix) * RT_WORLD_RAY_DIRECTION);
 rt_front_facing = rt_front_face;
-rt_screen_uv = vec2(gl_LaunchIDEXT.xy) / vec2(gl_LaunchSizeEXT.xy);
-rt_frag_coord = vec4(gl_LaunchIDEXT.xy, 0.0, 1.0);
+rt_screen_uv = vec2(RT_LAUNCH_ID.xy) / vec2(RT_LAUNCH_SIZE.xy);
+rt_frag_coord = vec4(RT_LAUNCH_ID.xy, 0.0, 1.0);
 
 mat4 rt_default_modelview_matrix = rt_view_matrix * read_model_matrix;
 rt_modelview_matrix = rt_default_modelview_matrix;

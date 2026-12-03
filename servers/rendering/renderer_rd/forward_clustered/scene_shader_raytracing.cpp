@@ -362,6 +362,9 @@ SceneShaderRaytracing::~SceneShaderRaytracing() {
 	if (raygen_shader_version.is_valid()) {
 		raygen_shader.version_free(raygen_shader_version);
 	}
+	if (compute_shader_version.is_valid()) {
+		compute_shader.version_free(compute_shader_version);
+	}
 
 	singleton = nullptr;
 }
@@ -387,7 +390,24 @@ void SceneShaderRaytracing::invalidate_pipeline_bundles() {
 	}
 	pipeline_bundles.clear();
 	variant_compile_contexts.clear();
+	_free_compute_bundles();
 	ready_version++;
+}
+
+bool SceneShaderRaytracing::uses_compute_trace() {
+	RenderingDevice *rd = RD::get_singleton();
+	return rd && !rd->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) && rd->has_feature(RD::SUPPORTS_RAY_QUERY) &&
+			rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS);
+}
+
+void SceneShaderRaytracing::_free_compute_bundles() {
+	for (KeyValue<uint32_t, ComputeBundle> &kv : compute_bundles) {
+		// Freeing the shader frees its pipelines.
+		if (kv.value.shader.is_valid()) {
+			RD::get_singleton()->free_rid(kv.value.shader);
+		}
+	}
+	compute_bundles.clear();
 }
 
 // Async bundle rebuild task (worker: SPIR-V + pipeline; main thread: SBT + swap). Single-lane globally.
@@ -667,6 +687,10 @@ bool SceneShaderRaytracing::is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_
 	}
 	if (p_slot_index >= hit_group_slots.size()) {
 		return false;
+	}
+	if (uses_compute_trace()) {
+		HashMap<uint32_t, ComputeBundle>::ConstIterator cit = compute_bundles.find(p_rt_flags);
+		return cit != compute_bundles.end() && p_slot_index < cit->value.slot_ready.size() && cit->value.slot_ready[p_slot_index];
 	}
 	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
 	if (it == pipeline_bundles.end()) {
@@ -1083,6 +1107,82 @@ bool SceneShaderRaytracing::_ensure_variant_compile_context(uint32_t p_rt_flags)
 		bundle.per_hg_states[0] = HGState::Ready;
 	}
 
+	return true;
+}
+
+static void _inject_define_after_version(String &r_source, const String &p_define) {
+	int ver_pos = r_source.find("#version");
+	if (ver_pos >= 0) {
+		int nl = r_source.find("\n", ver_pos);
+		if (nl >= 0) {
+			r_source = r_source.insert(nl + 1, p_define);
+		}
+	}
+}
+
+const SceneShaderRaytracing::ComputeBundle &SceneShaderRaytracing::ensure_compute_bundle(uint32_t p_rt_flags) {
+	static ComputeBundle EMPTY_BUNDLE;
+	HashMap<uint32_t, ComputeBundle>::Iterator it = compute_bundles.find(p_rt_flags);
+	if (it != compute_bundles.end()) {
+		return it->value;
+	}
+	ComputeBundle bundle;
+	if (!_build_compute_bundle(p_rt_flags, bundle)) {
+		WARN_PRINT_ONCE(vformat("RT: Failed to build the compute path tracer for variant 0x%x.", p_rt_flags));
+		return EMPTY_BUNDLE;
+	}
+	return compute_bundles.insert(p_rt_flags, bundle)->value;
+}
+
+bool SceneShaderRaytracing::_build_compute_bundle(uint32_t p_rt_flags, ComputeBundle &r_bundle) {
+	ERR_FAIL_COND_V(!compute_shader_version.is_valid(), false);
+
+	const int variant = (int)_raygen_variant_from_rt_flags(p_rt_flags & ~uint32_t(RT_FLAG_SER_ENABLED));
+	Vector<String> sources = compute_shader.version_build_variant_stage_sources(compute_shader_version, variant);
+	ERR_FAIL_COND_V(sources.size() <= RD::SHADER_STAGE_COMPUTE || sources[RD::SHADER_STAGE_COMPUTE].is_empty(), false);
+	String &source = sources.write[RD::SHADER_STAGE_COMPUTE];
+	if (p_rt_flags & RT_FLAG_DEBUG_VIS_ENABLED) {
+		_inject_define_after_version(source, "#define RT_DEBUG_ENABLED\n");
+	}
+	if (p_rt_flags & RT_FLAG_DECALS_ENABLED) {
+		_inject_define_after_version(source, "#define RT_DECALS_ENABLED\n");
+	}
+
+	const uint64_t start = OS::get_singleton()->get_ticks_usec();
+	Vector<RD::ShaderStageSPIRVData> stages;
+	Vector<uint8_t> binary;
+	{
+		MutexLock lock(spirv_compile_mutex);
+		stages = ShaderRD::compile_stages(sources, {});
+		if (stages.is_empty()) {
+			_dump_failed_shader(source, "RT compute");
+			return false;
+		}
+		binary = RD::get_singleton()->shader_compile_binary_from_spirv(stages, "RT compute");
+	}
+	ERR_FAIL_COND_V(binary.is_empty(), false);
+	RID shader = RD::get_singleton()->shader_create_from_bytecode(binary);
+	ERR_FAIL_COND_V(!shader.is_valid(), false);
+	RD::get_singleton()->set_resource_name(shader, vformat("RT compute shader [flags=0x%x]", p_rt_flags));
+
+	Vector<RD::PipelineSpecializationConstant> spec_constants;
+	RD::PipelineSpecializationConstant sc;
+	sc.constant_id = 0;
+	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
+	sc.int_value = (int)p_rt_flags;
+	spec_constants.push_back(sc);
+	RID pipeline = RD::get_singleton()->compute_pipeline_create(shader, spec_constants);
+	if (!pipeline.is_valid()) {
+		RD::get_singleton()->free_rid(shader);
+		return false;
+	}
+	r_bundle.shader = shader;
+	r_bundle.pipeline = pipeline;
+	r_bundle.slot_count = 1;
+	r_bundle.slot_ready.clear();
+	r_bundle.slot_ready.push_back(true);
+	ready_version++;
+	print_verbose(vformat("RT: compute path tracer for variant 0x%x built in %d ms.", p_rt_flags, (OS::get_singleton()->get_ticks_usec() - start) / 1000));
 	return true;
 }
 
@@ -1735,6 +1835,10 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		modes_ptr[mask] = _raygen_variant_preamble(mask);
 	}
 	raygen_shader.initialize(modes, p_defines);
+	if (uses_compute_trace()) {
+		compute_shader.initialize(modes, p_defines);
+		compute_shader_version = compute_shader.version_create();
+	}
 
 	// Slot 0: default HG (source_hash stays zero).
 	{
@@ -1745,7 +1849,29 @@ void SceneShaderRaytracing::init(const String p_defines) {
 
 	// Now create a version to access the embedded raytracing shader
 	raygen_shader_version = raygen_shader.version_create();
-	if (raygen_shader_version.is_valid()) {
+	if (uses_compute_trace()) {
+		if (!ensure_compute_bundle(RT_FLAG_NONE).pipeline.is_valid()) {
+			WARN_PRINT("Failed to create the default compute path tracer");
+		}
+		if (OS::get_singleton()->get_environment("GODOT_RT_CHECK_PIPELINE_SPIRV") == "1" && raygen_shader_version.is_valid()) {
+			// The ray-tracing pipeline stages share their bodies with the compute form: check here, where
+			// no ray-tracing pipeline can be made, that every raygen variant still compiles to SPIR-V.
+			for (uint32_t v = 0; v < (1u << RAYGEN_SHADER_OPTION_COUNT); v++) {
+				Vector<String> sources = raygen_shader.version_build_variant_stage_sources(raygen_shader_version, (int)v);
+				for (int i = 0; i < sources.size(); i++) {
+					if (!sources[i].is_empty()) {
+						_inject_define_after_version(sources.write[i], "#define ENABLE_INTERSECTION_SHADERS\n");
+					}
+				}
+				Vector<RD::ShaderStageSPIRVData> stages;
+				{
+					MutexLock lock(spirv_compile_mutex);
+					stages = ShaderRD::compile_stages(sources, {});
+				}
+				print_line(vformat("RT pipeline SPIR-V check: variant %d %s (%d stages).", v, stages.is_empty() ? "FAILED" : "ok", stages.size()));
+			}
+		}
+	} else if (raygen_shader_version.is_valid()) {
 		const PipelineBundle &b = ensure_pipeline_bundle(RT_FLAG_NONE);
 		if (!b.pipeline.is_valid()) {
 			WARN_PRINT("Failed to create default raytracing pipeline bundle");

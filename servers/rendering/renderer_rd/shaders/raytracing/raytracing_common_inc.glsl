@@ -99,14 +99,14 @@ float dlss_rr_specular_share(vec3 p_diffuse, vec3 p_specular) {
 }
 
 void dlss_rr_write_specular_motion_vector(vec2 p_mv) {
-	imageStore(dlss_rr_specular_motion_vectors, ivec2(gl_LaunchIDEXT.xy), vec4(p_mv, 0.0, 0.0));
+	imageStore(dlss_rr_specular_motion_vectors, ivec2(RT_LAUNCH_ID.xy), vec4(p_mv, 0.0, 0.0));
 }
 
 // DLSS-RR handles near-black albedo; unlike NRD's 0.04 floor, a metal's diffuse must stay ~0 or RR
 // filters part of its reflection as diffuse. Only both guides at zero is invalid (RTXPT floor).
 #define DLSS_RR_MIN_ALBEDO 0.0001
 void dlss_rr_write_albedo_guides(vec3 p_diffuse, vec3 p_specular) {
-	ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
+	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
 	vec3 diffuse = clamp(p_diffuse, vec3(0.0), vec3(1.0));
 	vec3 specular = clamp(p_specular, vec3(0.0), vec3(1.0));
 	if (dot(diffuse + specular, vec3(1.0 / 3.0)) < DLSS_RR_MIN_ALBEDO) {
@@ -136,7 +136,7 @@ mat3 dlss_rr_householder(vec3 p_n) {
 // else overwrites them.
 void dlss_rr_write_replaced_guides(vec3 p_virtual_pos, vec3 p_virtual_motion, vec3 p_chain_throughput,
 		vec3 p_hit_diffuse, vec3 p_hit_specular) {
-	ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
+	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
 	vec3 own_diffuse = imageLoad(dlss_rr_diffuse_albedo, pixel).rgb;
 	vec3 own_specular = imageLoad(dlss_rr_specular_albedo, pixel).rgb;
 	vec2 mv = rt_motion_vector(p_virtual_pos, p_virtual_pos + p_virtual_motion);
@@ -154,7 +154,7 @@ void dlss_rr_write_replaced_guides(vec3 p_virtual_pos, vec3 p_virtual_motion, ve
 
 // Shared hitAttributeEXT layout for all hit-group stages.
 // Vulkan requires every shader in a hit group to agree on this layout.
-#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION)
+#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION) || defined(RT_COMPUTE_TRACE)
 struct HitAttribs {
 	vec2 bary_or_uv;
 #ifdef ENABLE_INTERSECTION_SHADERS
@@ -163,5 +163,9 @@ struct HitAttribs {
 	uint prev_pos_delta_yz; // packHalf2x16(delta.y, delta.z).
 #endif
 };
+#ifdef RT_COMPUTE_TRACE
+HitAttribs hit_attribs; // Set by rt_cs_trace() from the ray query.
+#else
 hitAttributeEXT HitAttribs hit_attribs;
+#endif
 #endif

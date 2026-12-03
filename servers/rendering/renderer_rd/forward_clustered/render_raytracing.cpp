@@ -5090,7 +5090,11 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 #endif
 
 	// Builds bundle if needed; live_ready_mask drives TLAS inclusion below.
-	SceneShaderRaytracing::get_singleton()->ensure_pipeline_bundle(p_rt_flags);
+	if (SceneShaderRaytracing::uses_compute_trace()) {
+		SceneShaderRaytracing::get_singleton()->ensure_compute_bundle(p_rt_flags);
+	} else {
+		SceneShaderRaytracing::get_singleton()->ensure_pipeline_bundle(p_rt_flags);
+	}
 
 	_refresh_custom_shader_slots();
 	const RTPlanContext ctx = _make_plan_context(p_render_data, p_rt_flags, &r_captures);

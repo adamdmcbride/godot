@@ -83,20 +83,20 @@ void get_triangle_indices_ex(in GeometryData geom, uint primitive_id, out uint i
 	}
 }
 
-#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION)
-// Convenience wrapper using gl_PrimitiveID (hit shaders only).
+#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION) || defined(RT_COMPUTE_TRACE)
+// Convenience wrapper using RT_PRIMITIVE_ID (hit shaders only).
 void get_triangle_indices(in GeometryData geom, out uint i0, out uint i1, out uint i2) {
-	get_triangle_indices_ex(geom, gl_PrimitiveID, i0, i1, i2);
+	get_triangle_indices_ex(geom, RT_PRIMITIVE_ID, i0, i1, i2);
 }
 #endif
 
 // ============================================================================
 // FACING
 // ============================================================================
-#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT)
+#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_COMPUTE_TRACE)
 // Raster FRONT_FACING of a triangle hit: the winding of the triangle vertex() output, as seen from the ray origin.
 bool rt_triangle_front_facing(in GeometryData geom) {
-	return (gl_HitKindEXT == gl_HitKindFrontFacingTriangleEXT) != ((geom.flags & FLAG_FACING_INVERTED) != 0u);
+	return (RT_HIT_KIND == RT_HIT_KIND_FRONT_FACING_TRIANGLE) != ((geom.flags & FLAG_FACING_INVERTED) != 0u);
 }
 #endif
 
