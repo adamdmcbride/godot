@@ -4,6 +4,7 @@
 # "Not enough bytes for uniform in shader container" and fog was not drawn.
 #
 #   misc/tests/baked_fog_export/run.sh <editor binary> <macos template zip> <work dir>
+#   (MIN_MACOS_ARM64=14.0 exports for that arm64 minimum; default: the preset's own)
 #
 # The editor bakes; the template is the build under test. Runs each export twice: the
 # first start compiles what could not be baked, the second loads it from the user cache.
@@ -37,6 +38,7 @@ application/bundle_identifier="org.godotengine.bakedfogtest"
 codesign/codesign=0
 notarization/notarization=0
 shader_baker/enabled=$baker
+${MIN_MACOS_ARM64:+application/min_macos_version_arm64="$MIN_MACOS_ARM64"}
 custom_template/release="$TEMPLATE"
 custom_template/debug="$TEMPLATE"
 CFG
