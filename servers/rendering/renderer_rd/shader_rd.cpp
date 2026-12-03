@@ -631,9 +631,17 @@ void ShaderRD::_load_variant_from_cache(uint32_t p_variant, CompileData p_data) 
 		return; // Variant is disabled, return.
 	}
 
-	p_data.version->variants.write[variant] = RD::get_singleton()->shader_create_from_bytecode_with_samplers(p_data.version->variant_data[variant], p_data.version->variants[variant], immutable_samplers);
-	if (p_data.version->variants[variant].is_valid()) {
-		RD::get_singleton()->set_resource_name(p_data.version->variants[variant], name + ":" + itos(variant));
+	const RID placeholder = p_data.version->variants[variant];
+	const RID shader = RD::get_singleton()->shader_create_from_bytecode_with_samplers(p_data.version->variant_data[variant], placeholder, immutable_samplers);
+	if (shader.is_valid()) {
+		p_data.version->variants.write[variant] = shader;
+		RD::get_singleton()->set_resource_name(shader, name + ":" + itos(variant));
+	} else {
+		// The driver can't use this cached or baked binary (e.g. a Metal shader that the export
+		// target could not compile ahead of time). Keep the placeholder and drop the data, so
+		// _compile_version_end() compiles this variant from source.
+		p_data.version->variants.write[variant] = placeholder;
+		p_data.version->variant_data.write[variant] = Vector<uint8_t>();
 	}
 }
 
@@ -756,6 +764,28 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 	WorkerThreadPool::GroupID group_task = p_version->group_compilation_tasks[p_group];
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
 	p_version->group_compilation_tasks.write[p_group] = 0;
+
+#if ENABLE_SHADER_CACHE
+	if (p_version->group_loaded_from_cache[p_group]) {
+		// Compile from source the variants whose cached or baked binary the driver refused.
+		bool recompiled = false;
+		CompileData compile_data;
+		compile_data.version = p_version;
+		compile_data.group = p_group;
+		for (uint32_t i = 0; i < group_to_variant_map[p_group].size(); i++) {
+			int variant_id = group_to_variant_map[p_group][i];
+			if (variants_enabled[variant_id] && p_version->variant_data[variant_id].is_empty()) {
+				print_verbose(vformat("Shader cache entry for %s variant %d is unusable on this device; compiling it from source.", name, variant_id));
+				_compile_variant(i, compile_data);
+				recompiled = true;
+			}
+		}
+		if (recompiled) {
+			// Save the working copy to the user cache, so the next start loads it.
+			p_version->group_loaded_from_cache.write[p_group] = false;
+		}
+	}
+#endif
 
 	bool all_valid = true;
 

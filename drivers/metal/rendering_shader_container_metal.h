@@ -183,6 +183,8 @@ public:
 		return mtl_reflection_data.is_invalid();
 	}
 
+	virtual bool is_left_for_runtime() const override { return is_invalid(); }
+
 	struct StageData {
 		uint32_t vertex_input_binding_mask = 0;
 		uint32_t is_position_invariant = 0; ///< <c>true</c> if the position output is invariant

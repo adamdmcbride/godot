@@ -838,6 +838,11 @@ uint32_t RenderingShaderContainerMetal::_from_bytes_reflection_binding_uniform_e
 }
 
 uint32_t RenderingShaderContainerMetal::_from_bytes_reflection_binding_uniform_extra_data(const uint8_t *p_bytes, uint32_t p_index) {
+	// Matches _to_bytes_*(): a shader that was not baked carries no Metal data.
+	if (is_invalid()) {
+		return 0;
+	}
+
 	mtl_reflection_binding_set_uniforms_data.ptrw()[p_index] = *(UniformData *)p_bytes;
 	return sizeof(UniformData);
 }
@@ -848,6 +853,10 @@ uint32_t RenderingShaderContainerMetal::_from_bytes_shader_extra_data_start(cons
 }
 
 uint32_t RenderingShaderContainerMetal::_from_bytes_shader_extra_data(const uint8_t *p_bytes, uint32_t p_index) {
+	if (is_invalid()) {
+		return 0;
+	}
+
 	mtl_shaders.ptrw()[p_index] = *(StageData *)p_bytes;
 	return sizeof(StageData);
 }
