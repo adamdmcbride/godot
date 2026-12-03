@@ -2980,6 +2980,9 @@ bool RenderingDeviceDriverMetal::has_feature(Features p_feature) {
 			return ray_query_supported;
 		case SUPPORTS_RAY_QUERY_HARDWARE:
 			return ray_query_supported && device_properties->features.highestFamily >= MTL::GPUFamilyApple9;
+		case SUPPORTS_VERTEX_PIPELINE_STORES:
+			// Vertex functions may write device buffers on every Apple GPU family.
+			return true;
 		default:
 			return false;
 	}

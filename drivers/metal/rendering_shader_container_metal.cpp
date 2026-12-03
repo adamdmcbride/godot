@@ -683,7 +683,18 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 		}
 
 		CompilerMSL compiler(std::move(parser.get_parsed_ir()));
-		compiler.set_msl_options(msl_options);
+		CompilerMSL::Options stage_msl_options = msl_options;
+		if (stage == RDC::SHADER_STAGE_VERTEX) {
+			// The path tracer's vertex capture (rt_capture_inc.glsl) stores vertex() output into RTCaptureOutput and draws
+			// with rasterization disabled, which Metal only accepts from a vertex function that returns void.
+			for (const Resource &res : compiler.get_shader_resources().storage_buffers) {
+				if (compiler.get_name(res.base_type_id) == "RTCaptureOutput") {
+					stage_msl_options.disable_rasterization = true;
+					break;
+				}
+			}
+		}
+		compiler.set_msl_options(stage_msl_options);
 		compiler.set_common_options(options);
 
 		spv::ExecutionModel execution_model = map_stage(stage);
