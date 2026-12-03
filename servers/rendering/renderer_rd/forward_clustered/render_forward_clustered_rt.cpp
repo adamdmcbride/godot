@@ -224,3 +224,27 @@ void RenderForwardClustered::_rt_ao_process(RenderDataRD *p_render_data) {
 			environment_get_ssao_radius(p_render_data->environment), environment_get_ssao_intensity(p_render_data->environment), environment_get_ssao_power(p_render_data->environment), RSG::rasterizer->get_frame_number());
 	RD::get_singleton()->draw_command_end_label();
 }
+
+bool RenderForwardClustered::_rt_reflections_process(RenderDataRD *p_render_data, RID p_normal_roughness) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	ERR_FAIL_COND_V(rb.is_null(), false);
+	Ref<RenderBufferDataForwardClustered> rb_data = rb->get_custom_data(RB_SCOPE_FORWARD_CLUSTERED);
+	ERR_FAIL_COND_V(rb_data.is_null(), false);
+	ss_effects->ssr_allocate_buffers(rb, rb_data->ss_effects_data.ssr, rb->get_base_data_format());
+	// At half size the scene shader reads the full-size output without resolving it: write that.
+	if (!rb_data->ss_effects_data.ssr.half_size || !rb->has_texture(RB_SCOPE_SSR, RB_FINAL) || !rb->has_texture(RB_SCOPE_SSLF, RB_LAST_FRAME)) {
+		return false;
+	}
+	RENDER_TIMESTAMP("RT Reflections");
+	RD::get_singleton()->draw_command_begin_label("RT Reflections");
+	Projection correction;
+	correction.set_depth_correction(true);
+	// The last frame's camera, as SSR keeps it (and keeps it current here, for when SSR returns).
+	Projection world_to_last_clip = rb_data->ss_effects_data.ssr_last_frame_projections[0] * Projection(rb_data->ss_effects_data.ssr_last_frame_transform.affine_inverse());
+	rb_data->ss_effects_data.ssr_last_frame_projections[0] = correction * p_render_data->scene_data->view_projection[0];
+	rb_data->ss_effects_data.ssr_last_frame_transform = p_render_data->scene_data->cam_transform;
+	rt_sun_shadow->trace_reflections(rb->get_depth_texture(), p_normal_roughness, rb->get_texture(RB_SCOPE_SSLF, RB_LAST_FRAME), rb->get_texture_slice(RB_SCOPE_SSR, RB_FINAL, 0, 0),
+			p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, world_to_last_clip, p_render_data->scene_data->z_far);
+	RD::get_singleton()->draw_command_end_label();
+	return true;
+}

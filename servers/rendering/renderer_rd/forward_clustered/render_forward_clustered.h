@@ -861,6 +861,8 @@ protected:
 	// True when this frame's sun TLAS has casters (the traced passes have something to hit).
 	bool rt_sun_traced = false;
 	void _rt_ao_process(RenderDataRD *p_render_data);
+	// True when SSR's output was traced this frame instead.
+	bool _rt_reflections_process(RenderDataRD *p_render_data, RID p_normal_roughness);
 
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	RendererRD::MFXTemporalEffect *mfx_temporal_effect = nullptr;

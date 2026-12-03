@@ -71,6 +71,14 @@ RTSunShadow::RTSunShadow() {
 	}
 	ao_initialized = initialized && ao_trace_pipeline.is_valid() && ao_filter_pipeline.is_valid();
 
+	reflections_shader.initialize(modes);
+	reflections_version = reflections_shader.version_create();
+	RID refl = reflections_shader.version_get_shader(reflections_version, 0);
+	if (initialized && refl.is_valid()) {
+		reflections_pipeline = RD::get_singleton()->compute_pipeline_create(refl);
+		reflections_ubo = RD::get_singleton()->uniform_buffer_create(sizeof(float) * (16 * 3 + 4 * 3));
+	}
+
 	// A TLAS exists from the start (the scene shader binds it for transparent surfaces): one
 	// triangle far below everything until the first frame with casters rebuilds it.
 	if (initialized) {
@@ -118,6 +126,12 @@ RTSunShadow::~RTSunShadow() {
 	}
 	if (ao_version.is_valid()) {
 		ao_shader.version_free(ao_version);
+	}
+	if (reflections_ubo.is_valid()) {
+		rd->free_rid(reflections_ubo);
+	}
+	if (reflections_version.is_valid()) {
+		reflections_shader.version_free(reflections_version);
 	}
 }
 
@@ -352,6 +366,62 @@ void RTSunShadow::trace_ao(RID p_depth_texture, RID p_traced, RID p_output, cons
 	rd->compute_list_bind_compute_pipeline(cl, ao_filter_pipeline);
 	rd->compute_list_bind_uniform_set(cl, uniform_set_cache->get_cache(filter_rd, 0, u_traced, u_depth, u_out), 0);
 	rd->compute_list_set_push_constant(cl, &pc, sizeof(PushConstant));
+	rd->compute_list_dispatch_threads(cl, tf.width, tf.height, 1);
+	rd->compute_list_end();
+}
+
+static void _rt_store_matrix(const Projection &p_m, float *r_out) {
+	for (int c = 0; c < 4; c++) {
+		for (int r = 0; r < 4; r++) {
+			r_out[c * 4 + r] = p_m.columns[c][r];
+		}
+	}
+}
+
+void RTSunShadow::trace_reflections(RID p_depth_texture, RID p_normal_roughness, RID p_last_frame, RID p_output, const Projection &p_projection, const Transform3D &p_camera, const Projection &p_world_to_last_clip, float p_max_distance) {
+	ERR_FAIL_COND(!initialized || reflections_pipeline.is_null() || tlas.is_null());
+	RenderingDevice *rd = RD::get_singleton();
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+
+	Projection correction;
+	correction.set_depth_correction(true);
+	Projection proj = correction * p_projection;
+	Projection inv = proj.inverse();
+	const float c2w = inv.columns[2][3];
+	RD::TextureFormat tf = rd->texture_get_format(p_output);
+	RD::TextureFormat lf = rd->texture_get_format(p_last_frame);
+
+	float data[16 * 3 + 4 * 3] = {};
+	_rt_store_matrix(Projection(p_camera), data);
+	_rt_store_matrix(Projection(p_camera.affine_inverse()), data + 16);
+	_rt_store_matrix(p_world_to_last_clip, data + 32);
+	float *v = data + 48;
+	v[0] = 1.0f / proj.columns[0][0];
+	v[1] = 1.0f / proj.columns[1][1];
+	v[2] = proj.columns[2][0];
+	v[3] = proj.columns[2][1];
+	v[4] = Math::abs(c2w) > 1e-12f ? Math::abs(inv.columns[3][2] / c2w) : 1.0f;
+	v[5] = Math::abs(c2w) > 1e-12f ? inv.columns[3][3] / c2w : 0.0f;
+	v[6] = p_max_distance;
+	v[7] = float(MAX(lf.mipmaps, 1u));
+	v[8] = tf.width;
+	v[9] = tf.height;
+	rd->buffer_update(reflections_ubo, 0, sizeof(data), data);
+
+	RID nearest = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RID mipmapped = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RID shader_rd = reflections_shader.version_get_shader(reflections_version, 0);
+	RD::Uniform u_tlas(RD::UNIFORM_TYPE_ACCELERATION_STRUCTURE, 0, tlas);
+	RD::Uniform u_depth(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ nearest, p_depth_texture }));
+	RD::Uniform u_normal(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ nearest, p_normal_roughness }));
+	RD::Uniform u_last(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 3, Vector<RID>({ mipmapped, p_last_frame }));
+	RD::Uniform u_out(RD::UNIFORM_TYPE_IMAGE, 4, p_output);
+	RD::Uniform u_data(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 5, reflections_ubo);
+
+	RD::ComputeListID cl = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(cl, reflections_pipeline);
+	rd->compute_list_bind_uniform_set(cl, uniform_set_cache->get_cache(shader_rd, 0, u_tlas, u_depth, u_normal, u_last, u_out, u_data), 0);
 	rd->compute_list_dispatch_threads(cl, tf.width, tf.height, 1);
 	rd->compute_list_end();
 }

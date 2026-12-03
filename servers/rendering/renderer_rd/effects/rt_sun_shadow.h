@@ -33,6 +33,7 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "servers/rendering/renderer_rd/shaders/effects/rt_ao.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/rt_reflections.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/rt_sun_shadow.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/rt_sun_shadow_filter.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -76,6 +77,12 @@ public:
 	void trace_ao(RID p_depth_texture, RID p_traced, RID p_output, const Projection &p_projection, const Transform3D &p_camera, float p_radius, float p_intensity, float p_power, uint32_t p_frame);
 	bool is_ao_ready() const { return ao_initialized; }
 
+	// Mirror reflections traced against the same TLAS, in place of SSR: colour from p_last_frame (SSR's
+	// last-frame buffer, mipmapped) where the reflected point was on screen. Writes p_output (RGBA16F,
+	// SSR's output at full resolution). p_world_to_last_clip: the last frame's corrected projection and view.
+	void trace_reflections(RID p_depth_texture, RID p_normal_roughness, RID p_last_frame, RID p_output, const Projection &p_projection, const Transform3D &p_camera, const Projection &p_world_to_last_clip, float p_max_distance);
+	bool is_reflections_ready() const { return reflections_pipeline.is_valid(); }
+
 	const Stats &get_stats() const { return stats; }
 
 private:
@@ -114,6 +121,10 @@ private:
 	RID ao_trace_pipeline;
 	RID ao_filter_pipeline;
 	bool ao_initialized = false;
+	RtReflectionsShaderRD reflections_shader;
+	RID reflections_version;
+	RID reflections_pipeline;
+	RID reflections_ubo;
 	bool initialized = false;
 	RID empty_vertices;
 	RID empty_blas;

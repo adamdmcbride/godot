@@ -1888,6 +1888,10 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 			_process_sscs(rb, p_render_data->scene_data->view_projection, p_render_data->scene_data->cam_transform, p_render_data->contact_shadows, p_render_data->render_shadows, p_render_data->scene_data->taa_frame_count);
 		}
 
+		// With the sun traced, reflections are traced against the same structure where SSR is half size.
+		if (p_use_ssr && rt_sun_light.is_valid() && rt_sun_traced && rt_sun_shadow->is_reflections_ready() && rb->get_view_count() == 1 && GLOBAL_GET_CACHED(bool, "rendering/environment/screen_space_reflection/ray_traced")) {
+			p_use_ssr = !_rt_reflections_process(p_render_data, p_normal_roughness_slices[0]);
+		}
 		if (p_use_ssr) {
 			_process_ssr(rb, p_render_data->environment, p_normal_roughness_slices, p_render_data->scene_data->view_projection, p_render_data->scene_data->view_eye_offset, p_render_data->scene_data->cam_transform);
 		}
