@@ -115,6 +115,7 @@ public:
 		RendererRD::DLSSContext *dlss_context = nullptr;
 #ifdef METAL_MFXTEMPORAL_ENABLED
 		RendererRD::MFXTemporalContext *mfx_temporal_context = nullptr;
+		RendererRD::MFXDenoisedContext *mfx_denoised_context = nullptr;
 #endif
 
 	public:
@@ -175,6 +176,8 @@ public:
 #ifdef METAL_MFXTEMPORAL_ENABLED
 		bool ensure_mfx_temporal(RendererRD::MFXTemporalEffect *p_effect);
 		RendererRD::MFXTemporalContext *get_mfx_temporal_context() const { return mfx_temporal_context; }
+		bool ensure_mfx_denoised(RendererRD::MFXDenoisedEffect *p_effect, RID p_diffuse_albedo, RID p_specular_albedo, RID p_normal_roughness, RID p_transparency_overlay);
+		RendererRD::MFXDenoisedContext *get_mfx_denoised_context() const { return mfx_denoised_context; }
 #endif
 
 		RID get_color_only_fb();
@@ -858,6 +861,7 @@ protected:
 
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	RendererRD::MFXTemporalEffect *mfx_temporal_effect = nullptr;
+	RendererRD::MFXDenoisedEffect *mfx_denoised_effect = nullptr;
 #endif
 	RendererRD::MotionVectorsStore *motion_vectors_store = nullptr;
 
@@ -931,6 +935,9 @@ protected:
 		RID specular_albedo;
 		RID normal_roughness;
 		RID specular_motion_vectors;
+		// Transparents drawn by raster over the trace, premultiplied, when the denoiser composites them
+		// after denoising (MetalFX); otherwise invalid and they are in the color.
+		RID transparency_overlay;
 	};
 
 	Scale3DMode _resolve_scale_3d_mode(Ref<RenderSceneBuffersRD> p_render_buffers) const;

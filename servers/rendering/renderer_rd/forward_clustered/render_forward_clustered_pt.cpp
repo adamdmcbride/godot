@@ -605,6 +605,22 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, p_render_data);
 	}
 
+	// With MetalFX's denoiser the raster transparents go to their own premultiplied layer, which MetalFX
+	// lays over the picture after denoising it: drawn into the traced color they would be smeared as noise.
+	RID transparency_overlay;
+#ifdef METAL_MFXTEMPORAL_ENABLED
+	if (scale_type == SCALE_3D_MFX && !use_msaa && raytracing && raytracing->dlss_rr_has_buffers(rb.ptr()) && RendererRD::MFXDenoisedEffect::is_supported()) {
+		if (!rb->has_texture(RB_SCOPE_DLSS_RR, SNAME("transparency_overlay"))) {
+			// Its own format, so its framebuffer (and the pipelines drawing into it) differ from the color pass's.
+			rb->create_texture(RB_SCOPE_DLSS_RR, SNAME("transparency_overlay"), RD::DATA_FORMAT_R32G32B32A32_SFLOAT, RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_STORAGE_BIT);
+		}
+		transparency_overlay = rb->get_texture(RB_SCOPE_DLSS_RR, SNAME("transparency_overlay"));
+		if (render_list[RENDER_LIST_ALPHA].elements.is_empty()) {
+			RD::get_singleton()->texture_clear(transparency_overlay, Color(0, 0, 0, 0), 0, 1, 0, 1);
+		}
+	}
+#endif
+
 	if (!render_list[RENDER_LIST_ALPHA].elements.is_empty()) {
 		RENDER_TIMESTAMP("Render 3D Transparent Pass");
 
@@ -619,6 +635,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			// Motion vectors should not be overwritten by transparent objects.
 			transparent_color_pass_flags &= ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS);
 
+			const bool overlay = transparency_overlay.is_valid();
 			if (use_msaa) {
 				// The trace wrote the single-sample internal texture; the overlay draws into the MSAA color buffer
 				// (against the traced depth copied into the MSAA depth), so that buffer starts from the traced picture
@@ -627,9 +644,27 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 					copy_effects->copy_to_fb_rect(rb->get_internal_texture(v), FramebufferCacheRD::get_singleton()->get_cache(rb->get_color_msaa(v)), Rect2i(Point2i(), rb->get_internal_size()));
 				}
 			}
-			RID alpha_framebuffer = rb_data->get_color_pass_fb(transparent_color_pass_flags);
+			RID alpha_framebuffer;
+			if (overlay) {
+				// The traced depth, its own color: transparent black that the transparents blend into.
+				const int v_count = (transparent_color_pass_flags & COLOR_PASS_FLAG_MULTIVIEW) ? rb->get_view_count() : 1;
+				if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
+					alpha_framebuffer = FramebufferCacheRD::get_singleton()->get_cache_multiview(v_count, transparency_overlay, RID(), RID(), rb->get_depth_texture(), rb->get_texture(RB_SCOPE_VRS, RB_TEXTURE));
+				} else {
+					alpha_framebuffer = FramebufferCacheRD::get_singleton()->get_cache_multiview(v_count, transparency_overlay, RID(), RID(), rb->get_depth_texture());
+				}
+				scene_shader.rt_overlay_framebuffer_format = RD::get_singleton()->framebuffer_get_format(alpha_framebuffer);
+			} else {
+				alpha_framebuffer = rb_data->get_color_pass_fb(transparent_color_pass_flags);
+			}
+			Vector<Color> clear_colors;
+			BitField<RD::DrawFlags> draw_flags = RD::DRAW_DEFAULT_ALL;
+			if (overlay) {
+				clear_colors.push_back(Color(0, 0, 0, 0));
+				draw_flags = RD::DRAW_CLEAR_COLOR_0;
+			}
 			RenderListParameters render_list_params(render_list[RENDER_LIST_ALPHA].elements.ptr(), render_list[RENDER_LIST_ALPHA].element_info.ptr(), render_list[RENDER_LIST_ALPHA].elements.size(), reverse_cull, PASS_MODE_COLOR, transparent_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization);
-			_render_list_with_draw_list(&render_list_params, alpha_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, p_render_data->render_region);
+			_render_list_with_draw_list(&render_list_params, alpha_framebuffer, draw_flags, clear_colors, 0.0f, 0u, p_render_data->render_region);
 			if (use_msaa) {
 				for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 					RD::get_singleton()->texture_resolve_multisample(rb->get_color_msaa(v), rb->get_internal_texture(v));
@@ -669,6 +704,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			dlss_rr_guides.specular_albedo = raytracing->dlss_rr_get_specular_albedo(rb.ptr());
 			dlss_rr_guides.normal_roughness = raytracing->dlss_rr_get_normal_roughness(rb.ptr());
 			dlss_rr_guides.specular_motion_vectors = raytracing->dlss_rr_get_specular_motion_vectors(rb.ptr());
+			dlss_rr_guides.transparency_overlay = transparency_overlay;
 		}
 		_render_3d_upscaling(p_render_data, scale_type, using_taa, time_step, dlss_rr_guides);
 	}

@@ -636,6 +636,11 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 			}
 
 			blend_state = blend_state_color_blend;
+			if ((blend_mode == BLEND_MODE_ADD || blend_mode == BLEND_MODE_SUB) && p_pipeline_key.framebuffer_format_id == singleton->rt_overlay_framebuffer_format.load()) {
+				blend_state.attachments.write[0].src_alpha_blend_factor = RD::BLEND_FACTOR_ZERO;
+				blend_state.attachments.write[0].dst_alpha_blend_factor = RD::BLEND_FACTOR_ONE;
+				blend_state.attachments.write[0].alpha_blend_op = RD::BLEND_OP_ADD;
+			}
 
 			if (p_pipeline_key.color_pass_flags & PIPELINE_COLOR_PASS_FLAG_OIT) {
 				// WBOIT MRT: accum (ONE/ONE) + revealage (ZERO/ONE_MINUS_SRC_COLOR).

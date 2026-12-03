@@ -45,6 +45,10 @@ private:
 	static Mutex singleton_mutex;
 
 public:
+	// The framebuffer of the path tracer's premultiplied transparency overlay (MetalFX denoiser), or invalid.
+	// Additive and subtractive materials drawn into it change light, not coverage.
+	std::atomic<RD::FramebufferFormatID> rt_overlay_framebuffer_format = RD::INVALID_ID;
+
 	enum ShaderGroup {
 		SHADER_GROUP_BASE, // Always compiled at the beginning.
 		SHADER_GROUP_ADVANCED,

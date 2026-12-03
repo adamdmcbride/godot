@@ -211,6 +211,152 @@ void MFXTemporalEffect::callback(RDD *p_driver, RDD::CommandBufferID p_command_b
 	CallbackArgs::free(&p_userdata);
 }
 
+#pragma mark - Temporal Denoised Scaler
+
+MFXDenoisedContext::~MFXDenoisedContext() {
+	if (roughness_view) {
+		roughness_view->release();
+	}
+	if (scaler) {
+		scaler->release();
+	}
+}
+
+MFXDenoisedEffect::MFXDenoisedEffect() {}
+MFXDenoisedEffect::~MFXDenoisedEffect() {}
+
+bool MFXDenoisedEffect::is_supported() {
+	static int supported = -1;
+	if (supported < 0) {
+		supported = 0;
+		if (RD::get_singleton()->has_feature(RD::SUPPORTS_METALFX_TEMPORAL)) {
+			RenderingDeviceDriverMetal *rdd = (RenderingDeviceDriverMetal *)RD::get_singleton()->get_device_driver();
+			if (__builtin_available(macOS 26.0, iOS 26.0, *)) {
+				supported = MTLFX::TemporalDenoisedScalerDescriptor::supportsDevice(rdd->get_device()) ? 1 : 0;
+			}
+		}
+	}
+	return supported == 1;
+}
+
+MFXDenoisedContext *MFXDenoisedEffect::create_context(CreateParams p_params) const {
+	RenderingDeviceDriverMetal *rdd = (RenderingDeviceDriverMetal *)RD::get_singleton()->get_device_driver();
+	PixelFormats &pf = rdd->get_pixel_formats();
+	MTL::Device *dev = rdd->get_device();
+
+	NS::SharedPtr<MTLFX::TemporalDenoisedScalerDescriptor> desc = NS::TransferPtr(MTLFX::TemporalDenoisedScalerDescriptor::alloc()->init());
+	desc->setInputWidth((NS::UInteger)p_params.input_size.width);
+	desc->setInputHeight((NS::UInteger)p_params.input_size.height);
+	desc->setOutputWidth((NS::UInteger)p_params.output_size.width);
+	desc->setOutputHeight((NS::UInteger)p_params.output_size.height);
+
+	desc->setColorTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.input_format));
+	desc->setDepthTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.depth_format));
+	desc->setMotionTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.motion_format));
+	desc->setDiffuseAlbedoTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.diffuse_albedo_format));
+	desc->setSpecularAlbedoTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.specular_albedo_format));
+	desc->setNormalTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.normal_roughness_format));
+	desc->setRoughnessTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.normal_roughness_format));
+	if (p_params.transparency_overlay) {
+		desc->setTransparencyOverlayTextureEnabled(true);
+		desc->setTransparencyOverlayTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.transparency_overlay_format));
+	}
+	desc->setOutputTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.output_format));
+	desc->setAutoExposureEnabled(false);
+	desc->setRequiresSynchronousInitialization(true);
+
+	MTLFX::TemporalDenoisedScaler *scaler = desc->newTemporalDenoisedScaler(dev);
+	ERR_FAIL_NULL_V_MSG(scaler, nullptr, vformat("MetalFX could not make a denoiser for %s -> %s.", p_params.input_size, p_params.output_size));
+
+	MFXDenoisedContext *context = memnew(MFXDenoisedContext);
+	context->scaler = scaler;
+	scaler->setMotionVectorScaleX(p_params.motion_vector_scale.x);
+	scaler->setMotionVectorScaleY(p_params.motion_vector_scale.y);
+	scaler->setDepthReversed(true);
+	return context;
+}
+
+void MFXDenoisedEffect::process(MFXDenoisedContext *p_ctx, Params p_params) {
+	ERR_FAIL_NULL(p_ctx);
+	RD *rd = RD::get_singleton();
+	CallbackArgs *userdata = args_allocator.alloc();
+	userdata->owner = this;
+	userdata->ctx = p_ctx;
+	userdata->src = RDD::TextureID(rd->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.src));
+	userdata->depth = RDD::TextureID(rd->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.depth));
+	userdata->motion = RDD::TextureID(rd->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.motion));
+	userdata->diffuse_albedo = RDD::TextureID(rd->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.diffuse_albedo));
+	userdata->specular_albedo = RDD::TextureID(rd->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.specular_albedo));
+	userdata->normal_roughness = RDD::TextureID(rd->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.normal_roughness));
+	userdata->transparency_overlay = p_params.transparency_overlay.is_valid() ? RDD::TextureID(rd->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.transparency_overlay)) : RDD::TextureID();
+	userdata->dst = RDD::TextureID(rd->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.dst));
+	userdata->jitter_offset = p_params.jitter_offset;
+	userdata->world_to_view = p_params.world_to_view;
+	userdata->view_to_clip = p_params.view_to_clip;
+	userdata->reset = p_params.reset;
+
+	RD::CallbackResource res[8] = {
+		{ .rid = p_params.src, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
+		{ .rid = p_params.depth, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
+		{ .rid = p_params.motion, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
+		{ .rid = p_params.diffuse_albedo, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
+		{ .rid = p_params.specular_albedo, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
+		{ .rid = p_params.normal_roughness, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
+		{ .rid = p_params.dst, .usage = RD::CALLBACK_RESOURCE_USAGE_STORAGE_IMAGE_READ_WRITE },
+		{ .rid = p_params.transparency_overlay, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
+	};
+	rd->driver_callback_add((RDD::DriverCallback)MFXDenoisedEffect::callback, userdata, VectorView<RD::CallbackResource>(res, p_params.transparency_overlay.is_valid() ? 8 : 7));
+}
+
+static simd::float4x4 _mfx_matrix(const Projection &p_m) {
+	simd::float4x4 m;
+	for (int c = 0; c < 4; c++) {
+		m.columns[c] = simd_make_float4((float)p_m.columns[c].x, (float)p_m.columns[c].y, (float)p_m.columns[c].z, (float)p_m.columns[c].w);
+	}
+	return m;
+}
+
+void MFXDenoisedEffect::callback(RDD *p_driver, RDD::CommandBufferID p_command_buffer, CallbackArgs *p_userdata) {
+	MDCommandBufferBase *obj = (MDCommandBufferBase *)(p_command_buffer.id);
+	obj->end();
+
+	MFXDenoisedContext *ctx = p_userdata->ctx;
+	MTL::Texture *normal = reinterpret_cast<MTL::Texture *>(p_userdata->normal_roughness.id);
+	if (ctx->roughness_source != normal) {
+		if (ctx->roughness_view) {
+			ctx->roughness_view->release();
+		}
+		MTL::TextureSwizzleChannels alpha_in_red = { MTL::TextureSwizzleAlpha, MTL::TextureSwizzleZero, MTL::TextureSwizzleZero, MTL::TextureSwizzleOne };
+		ctx->roughness_view = normal->newTextureView(normal->pixelFormat(), normal->textureType(), NS::Range(0, normal->mipmapLevelCount()), NS::Range(0, normal->arrayLength()), alpha_in_red);
+		ctx->roughness_source = normal;
+	}
+
+	MTLFX::TemporalDenoisedScaler *scaler = ctx->scaler;
+	scaler->setFence(obj->external_pass_fence());
+	scaler->setShouldResetHistory(p_userdata->reset);
+	scaler->setColorTexture(reinterpret_cast<MTL::Texture *>(p_userdata->src.id));
+	scaler->setDepthTexture(reinterpret_cast<MTL::Texture *>(p_userdata->depth.id));
+	scaler->setMotionTexture(reinterpret_cast<MTL::Texture *>(p_userdata->motion.id));
+	scaler->setDiffuseAlbedoTexture(reinterpret_cast<MTL::Texture *>(p_userdata->diffuse_albedo.id));
+	scaler->setSpecularAlbedoTexture(reinterpret_cast<MTL::Texture *>(p_userdata->specular_albedo.id));
+	scaler->setNormalTexture(normal);
+	scaler->setRoughnessTexture(ctx->roughness_view);
+	if (p_userdata->transparency_overlay.id) {
+		scaler->setTransparencyOverlayTexture(reinterpret_cast<MTL::Texture *>(p_userdata->transparency_overlay.id));
+	}
+	scaler->setJitterOffsetX(p_userdata->jitter_offset.x);
+	scaler->setJitterOffsetY(p_userdata->jitter_offset.y);
+	scaler->setWorldToViewMatrix(_mfx_matrix(p_userdata->world_to_view));
+	scaler->setViewToClipMatrix(_mfx_matrix(p_userdata->view_to_clip));
+	scaler->setOutputTexture(reinterpret_cast<MTL::Texture *>(p_userdata->dst.id));
+	MTL3::MDCommandBuffer *cmd = (MTL3::MDCommandBuffer *)(p_command_buffer.id);
+	scaler->encodeToCommandBuffer(cmd->get_command_buffer());
+	obj->retain_resource(scaler);
+	obj->retain_resource(ctx->roughness_view);
+
+	CallbackArgs::free(&p_userdata);
+}
+
 #endif
 
 #endif

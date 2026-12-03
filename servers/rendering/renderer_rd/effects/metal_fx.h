@@ -44,7 +44,12 @@
 namespace MTLFX {
 class SpatialScalerBase;
 class TemporalScalerBase;
+class TemporalDenoisedScaler;
 } //namespace MTLFX
+
+namespace MTL {
+class Texture;
+} //namespace MTL
 
 namespace RendererRD {
 
@@ -169,6 +174,87 @@ public:
 	};
 
 	void process(MFXTemporalContext *p_ctx, Params p_params);
+};
+
+// MetalFX temporal denoised scaler: denoises a path-traced picture with the
+// path tracer's guide buffers (albedo, normal, roughness) and upscales it in
+// one pass, the Apple counterpart of DLSS Ray Reconstruction.
+struct MFXDenoisedContext {
+	MTLFX::TemporalDenoisedScaler *scaler = nullptr;
+	// Roughness is the alpha of the normal guide; MetalFX reads it from a
+	// swizzled view of that texture, rebuilt when the guide changes.
+	MTL::Texture *roughness_view = nullptr;
+	MTL::Texture *roughness_source = nullptr;
+	MFXDenoisedContext() = default;
+	~MFXDenoisedContext();
+};
+
+class MFXDenoisedEffect {
+	struct CallbackArgs {
+		MFXDenoisedEffect *owner = nullptr;
+		MFXDenoisedContext *ctx = nullptr;
+		RDD::TextureID src;
+		RDD::TextureID depth;
+		RDD::TextureID motion;
+		RDD::TextureID diffuse_albedo;
+		RDD::TextureID specular_albedo;
+		RDD::TextureID normal_roughness;
+		RDD::TextureID transparency_overlay;
+		RDD::TextureID dst;
+		Vector2 jitter_offset;
+		Projection world_to_view;
+		Projection view_to_clip;
+		bool reset = false;
+
+		static void free(CallbackArgs **p_args) {
+			(*p_args)->owner->args_allocator.free(*p_args);
+			*p_args = nullptr;
+		}
+	};
+
+	PagedAllocator<CallbackArgs, true, 16> args_allocator;
+
+	static void callback(RDD *p_driver, RDD::CommandBufferID p_command_buffer, CallbackArgs *p_userdata);
+
+public:
+	MFXDenoisedEffect();
+	~MFXDenoisedEffect();
+
+	static bool is_supported();
+
+	struct CreateParams {
+		Vector2i input_size;
+		Vector2i output_size;
+		RDD::DataFormat input_format;
+		RDD::DataFormat depth_format;
+		RDD::DataFormat motion_format;
+		RDD::DataFormat diffuse_albedo_format;
+		RDD::DataFormat specular_albedo_format;
+		RDD::DataFormat normal_roughness_format;
+		bool transparency_overlay = false;
+		RDD::DataFormat transparency_overlay_format;
+		RDD::DataFormat output_format;
+		Vector2 motion_vector_scale;
+	};
+
+	MFXDenoisedContext *create_context(CreateParams p_params) const;
+
+	struct Params {
+		RID src;
+		RID depth;
+		RID motion;
+		RID diffuse_albedo;
+		RID specular_albedo;
+		RID normal_roughness;
+		RID transparency_overlay; // Premultiplied, laid over the picture after denoising; optional.
+		RID dst;
+		Vector2 jitter_offset;
+		Projection world_to_view;
+		Projection view_to_clip;
+		bool reset = false;
+	};
+
+	void process(MFXDenoisedContext *p_ctx, Params p_params);
 };
 
 #endif

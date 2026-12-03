@@ -162,6 +162,30 @@ bool RenderForwardClustered::RenderBufferDataForwardClustered::ensure_mfx_tempor
 	}
 	return false;
 }
+
+bool RenderForwardClustered::RenderBufferDataForwardClustered::ensure_mfx_denoised(RendererRD::MFXDenoisedEffect *p_effect, RID p_diffuse_albedo, RID p_specular_albedo, RID p_normal_roughness, RID p_transparency_overlay) {
+	if (mfx_denoised_context == nullptr) {
+		RD *rd = RD::get_singleton();
+		RendererRD::MFXDenoisedEffect::CreateParams params;
+		params.input_size = render_buffers->get_internal_size();
+		params.output_size = render_buffers->get_target_size();
+		params.input_format = render_buffers->get_base_data_format();
+		params.depth_format = render_buffers->get_depth_format(false, false, render_buffers->get_can_be_storage());
+		params.motion_format = render_buffers->get_velocity_format();
+		params.diffuse_albedo_format = rd->texture_get_format(p_diffuse_albedo).format;
+		params.specular_albedo_format = rd->texture_get_format(p_specular_albedo).format;
+		params.normal_roughness_format = rd->texture_get_format(p_normal_roughness).format;
+		params.transparency_overlay = p_transparency_overlay.is_valid();
+		if (params.transparency_overlay) {
+			params.transparency_overlay_format = rd->texture_get_format(p_transparency_overlay).format;
+		}
+		params.output_format = render_buffers->get_base_data_format();
+		params.motion_vector_scale = render_buffers->get_internal_size();
+		mfx_denoised_context = p_effect->create_context(params);
+		return true;
+	}
+	return false;
+}
 #endif
 
 void RenderForwardClustered::RenderBufferDataForwardClustered::free_data() {
@@ -194,6 +218,10 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::free_data() {
 	if (mfx_temporal_context) {
 		memdelete(mfx_temporal_context);
 		mfx_temporal_context = nullptr;
+	}
+	if (mfx_denoised_context) {
+		memdelete(mfx_denoised_context);
+		mfx_denoised_context = nullptr;
 	}
 #endif
 
@@ -2062,6 +2090,39 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 		}
 	} else if (p_scale_type == SCALE_3D_MFX) {
 #ifdef METAL_MFXTEMPORAL_ENABLED
+		if (p_dlss_rr.active && RendererRD::MFXDenoisedEffect::is_supported()) {
+			// The path tracer's guides are here: denoise and upscale in one MetalFX pass.
+			bool reset = rb_data->ensure_mfx_denoised(mfx_denoised_effect, p_dlss_rr.diffuse_albedo, p_dlss_rr.specular_albedo, p_dlss_rr.normal_roughness, p_dlss_rr.transparency_overlay);
+			RendererRD::MFXDenoisedContext *ctx = rb_data->get_mfx_denoised_context();
+			if (ctx) {
+				RD::get_singleton()->draw_command_begin_label("MetalFX Denoise");
+				RENDER_TIMESTAMP("MetalFX Denoise");
+				Vector2 jitter = p_render_data->scene_data->taa_jitter * 0.5f;
+				jitter *= Vector2(1.0, -1.0);
+				// Metal clip space: reversed depth in 0..1, y up.
+				Projection correction;
+				correction.set_depth_correction(false, true, true);
+				for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+					RendererRD::MFXDenoisedEffect::Params params;
+					params.src = rb->get_internal_texture(v);
+					params.depth = rb->get_depth_texture(v);
+					params.motion = rb->get_velocity_buffer(false, v);
+					params.diffuse_albedo = p_dlss_rr.diffuse_albedo;
+					params.specular_albedo = p_dlss_rr.specular_albedo;
+					params.normal_roughness = p_dlss_rr.normal_roughness;
+					params.transparency_overlay = p_dlss_rr.transparency_overlay;
+					params.dst = rb->get_upscaled_texture(v);
+					params.jitter_offset = jitter;
+					params.world_to_view = Projection(p_render_data->scene_data->cam_transform.affine_inverse());
+					params.view_to_clip = correction * p_render_data->scene_data->cam_projection;
+					params.reset = reset;
+					rb->set_upscaler_ready(true);
+					mfx_denoised_effect->process(ctx, params);
+				}
+				RD::get_singleton()->draw_command_end_label();
+				return;
+			}
+		}
 		bool reset = rb_data->ensure_mfx_temporal(mfx_temporal_effect);
 
 		RID exposure;
@@ -5714,6 +5775,7 @@ RenderForwardClustered::RenderForwardClustered() {
 	motion_vectors_store = memnew(RendererRD::MotionVectorsStore);
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	mfx_temporal_effect = memnew(RendererRD::MFXTemporalEffect);
+	mfx_denoised_effect = memnew(RendererRD::MFXDenoisedEffect);
 #endif
 
 	// Raytracing will be initialized lazily when rt_set_enabled(true) is called
@@ -5748,6 +5810,10 @@ RenderForwardClustered::~RenderForwardClustered() {
 	if (mfx_temporal_effect) {
 		memdelete(mfx_temporal_effect);
 		mfx_temporal_effect = nullptr;
+	}
+	if (mfx_denoised_effect) {
+		memdelete(mfx_denoised_effect);
+		mfx_denoised_effect = nullptr;
 	}
 
 #endif
