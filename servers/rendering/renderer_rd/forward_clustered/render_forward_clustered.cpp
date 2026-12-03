@@ -1861,6 +1861,13 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 			ss_effects->allocate_last_frame_buffer(rb, p_use_ssil, p_use_ssr);
 		}
 
+		// With the sun traced, AO is traced against the same structure (SSAO's output, its settings).
+		const bool rt_ao = p_use_ssao && rt_sun_light.is_valid() && rt_sun_traced && rt_sun_shadow->is_ao_ready() && rb->get_view_count() == 1 && GLOBAL_GET_CACHED(bool, "rendering/environment/ssao/ray_traced");
+		if (rt_ao) {
+			_rt_ao_process(p_render_data);
+			p_use_ssao = false;
+		}
+
 		if (p_use_ssao || p_use_ssil) {
 			RENDER_TIMESTAMP("Prepare Depth for SSAO/SSIL");
 			// Convert our depth buffer data to linear data in

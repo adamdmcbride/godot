@@ -135,6 +135,7 @@ void RenderForwardClustered::_rt_sun_shadow_process(RenderDataRD *p_render_data,
 	}
 
 	bool traced = rt_sun_shadow->end_scene();
+	rt_sun_traced = traced;
 
 	static const bool print_stats = OS::get_singleton()->get_environment("GODOT_RT_SUN_STATS") == "1";
 	if (print_stats && RSG::rasterizer->get_frame_number() % 300 == 0) {
@@ -199,5 +200,27 @@ void RenderForwardClustered::_rt_sun_shadow_process(RenderDataRD *p_render_data,
 		RD::get_singleton()->texture_clear(output, Color(1, 1, 1, 1), 0, 1, 0, 1);
 	}
 
+	RD::get_singleton()->draw_command_end_label();
+}
+
+void RenderForwardClustered::_rt_ao_process(RenderDataRD *p_render_data) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	ERR_FAIL_COND(rb.is_null());
+	RENDER_TIMESTAMP("RT AO");
+	RD::get_singleton()->draw_command_begin_label("RT AO");
+	Size2i size = rb->get_internal_size();
+	Size2i half = Size2i((size.x + 1) / 2, (size.y + 1) / 2);
+	// SSAO's output, which the scene shader reads.
+	rb->create_texture(RB_SCOPE_SSAO, RB_FINAL, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1);
+	RID output = rb->get_texture_slice(RB_SCOPE_SSAO, RB_FINAL, 0, 0);
+	if (rb->has_texture(SNAME("rt_ao"), SNAME("ao_traced"))) {
+		RD::TextureFormat tf = RD::get_singleton()->texture_get_format(rb->get_texture(SNAME("rt_ao"), SNAME("ao_traced")));
+		if (int(tf.width) != half.x || int(tf.height) != half.y) {
+			rb->clear_context(SNAME("rt_ao"));
+		}
+	}
+	RID traced = rb->create_texture(SNAME("rt_ao"), SNAME("ao_traced"), RD::DATA_FORMAT_R16G16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, half);
+	rt_sun_shadow->trace_ao(rb->get_depth_texture(), traced, output, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform,
+			environment_get_ssao_radius(p_render_data->environment), environment_get_ssao_intensity(p_render_data->environment), environment_get_ssao_power(p_render_data->environment), RSG::rasterizer->get_frame_number());
 	RD::get_singleton()->draw_command_end_label();
 }

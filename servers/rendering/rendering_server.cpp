@@ -3757,6 +3757,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/ray_traced", true);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/ray_traced_without_hardware", false);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/ray_traced_soft", true);
+	// With the sun traced, ambient occlusion is traced against the same structure instead of SSAO
+	// (when the environment asks for SSAO). No effect where unsupported.
+	GLOBAL_DEF("rendering/environment/ssao/ray_traced", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/directional_shadow/ray_traced_normal_offset", PROPERTY_HINT_RANGE, "0,1,0.001,or_greater"), 0.02);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality", PROPERTY_HINT_ENUM, "Hard (Fastest),Soft Very Low (Faster),Soft Low (Fast),Soft Medium (Average),Soft High (Slow),Soft Ultra (Slowest)"), 2);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality.mobile", 0);

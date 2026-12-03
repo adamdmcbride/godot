@@ -32,6 +32,7 @@
 
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
+#include "servers/rendering/renderer_rd/shaders/effects/rt_ao.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/rt_sun_shadow.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/rt_sun_shadow_filter.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -69,6 +70,12 @@ public:
 	// The TLAS (always valid once supported: an empty scene is one far-away triangle).
 	RID get_tlas() const { return tlas; }
 
+	// Ambient occlusion traced against the same TLAS, in place of SSAO: into p_traced (RG16F, half
+	// resolution), then blurred into p_output (R8, full resolution; SSAO's texture).
+	// p_radius in world units; p_intensity and p_power as SSAO's.
+	void trace_ao(RID p_depth_texture, RID p_traced, RID p_output, const Projection &p_projection, const Transform3D &p_camera, float p_radius, float p_intensity, float p_power, uint32_t p_frame);
+	bool is_ao_ready() const { return ao_initialized; }
+
 	const Stats &get_stats() const { return stats; }
 
 private:
@@ -102,6 +109,11 @@ private:
 	RtSunShadowFilterShaderRD filter_shader;
 	RID filter_version;
 	RID filter_pipeline;
+	RtAoShaderRD ao_shader;
+	RID ao_version;
+	RID ao_trace_pipeline;
+	RID ao_filter_pipeline;
+	bool ao_initialized = false;
 	bool initialized = false;
 	RID empty_vertices;
 	RID empty_blas;

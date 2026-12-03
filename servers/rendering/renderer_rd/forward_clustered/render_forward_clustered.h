@@ -858,6 +858,9 @@ protected:
 	bool _rt_sun_shadow_wanted(const RenderDataRD *p_render_data) const;
 	RID _rt_sun_shadow_pick_light(const RenderDataRD *p_render_data) const;
 	void _rt_sun_shadow_process(RenderDataRD *p_render_data, const LocalVector<int> &p_rt_shadows);
+	// True when this frame's sun TLAS has casters (the traced passes have something to hit).
+	bool rt_sun_traced = false;
+	void _rt_ao_process(RenderDataRD *p_render_data);
 
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	RendererRD::MFXTemporalEffect *mfx_temporal_effect = nullptr;

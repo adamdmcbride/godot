@@ -58,6 +58,19 @@ RTSunShadow::RTSunShadow() {
 	filter_pipeline = RD::get_singleton()->compute_pipeline_create(fs);
 	initialized = pipeline.is_valid() && filter_pipeline.is_valid();
 
+	Vector<String> ao_modes;
+	ao_modes.push_back("\n#define MODE_TRACE\n");
+	ao_modes.push_back("\n#define MODE_FILTER\n");
+	ao_shader.initialize(ao_modes);
+	ao_version = ao_shader.version_create();
+	RID ao_trace = ao_shader.version_get_shader(ao_version, 0);
+	RID ao_filter = ao_shader.version_get_shader(ao_version, 1);
+	if (ao_trace.is_valid() && ao_filter.is_valid()) {
+		ao_trace_pipeline = RD::get_singleton()->compute_pipeline_create(ao_trace);
+		ao_filter_pipeline = RD::get_singleton()->compute_pipeline_create(ao_filter);
+	}
+	ao_initialized = initialized && ao_trace_pipeline.is_valid() && ao_filter_pipeline.is_valid();
+
 	// A TLAS exists from the start (the scene shader binds it for transparent surfaces): one
 	// triangle far below everything until the first frame with casters rebuilds it.
 	if (initialized) {
@@ -102,6 +115,9 @@ RTSunShadow::~RTSunShadow() {
 	}
 	if (filter_version.is_valid()) {
 		filter_shader.version_free(filter_version);
+	}
+	if (ao_version.is_valid()) {
+		ao_shader.version_free(ao_version);
 	}
 }
 
@@ -275,6 +291,68 @@ void RTSunShadow::trace(RID p_depth_texture, RID p_traced, RID p_output, const P
 	rd->compute_list_bind_uniform_set(cl, uniform_set_cache->get_cache(filter_rd, 0, u_traced, u_depth2, u_out), 0);
 	rd->compute_list_set_push_constant(cl, &fpc, sizeof(FilterPushConstant));
 	rd->compute_list_dispatch_threads(cl, size.x, size.y, 1);
+	rd->compute_list_end();
+}
+
+void RTSunShadow::trace_ao(RID p_depth_texture, RID p_traced, RID p_output, const Projection &p_projection, const Transform3D &p_camera, float p_radius, float p_intensity, float p_power, uint32_t p_frame) {
+	ERR_FAIL_COND(!ao_initialized || tlas.is_null());
+	RenderingDevice *rd = RD::get_singleton();
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+
+	Projection correction;
+	correction.set_depth_correction(true);
+	Projection proj = correction * p_projection;
+	Projection inv = proj.inverse();
+	const float c2w = inv.columns[2][3];
+
+	PushConstant pc = {};
+	pc.proj[0] = 1.0f / proj.columns[0][0];
+	pc.proj[1] = 1.0f / proj.columns[1][1];
+	pc.proj[2] = proj.columns[2][0];
+	pc.proj[3] = proj.columns[2][1];
+	pc.depth_sun[0] = Math::abs(c2w) > 1e-12f ? Math::abs(inv.columns[3][2] / c2w) : 1.0f;
+	pc.depth_sun[1] = Math::abs(c2w) > 1e-12f ? inv.columns[3][3] / c2w : 0.0f;
+	pc.depth_sun[2] = MAX(p_radius, 0.01f);
+	// The same rays every frame: without a history to average them in, turning them would flicker.
+	pc.depth_sun[3] = 0.0f;
+	const Basis &b = p_camera.basis;
+	const Vector3 &o = p_camera.origin;
+	float *rows[3] = { pc.cam_row0, pc.cam_row1, pc.cam_row2 };
+	for (int r = 0; r < 3; r++) {
+		rows[r][0] = b.rows[r][0];
+		rows[r][1] = b.rows[r][1];
+		rows[r][2] = b.rows[r][2];
+		rows[r][3] = o[r];
+	}
+	RD::TextureFormat tf = rd->texture_get_format(p_output);
+	pc.light_dir_bias[0] = p_intensity;
+	pc.light_dir_bias[1] = p_power;
+	pc.light_dir_bias[2] = tf.width;
+	pc.light_dir_bias[3] = tf.height;
+	RD::TextureFormat htf = rd->texture_get_format(p_traced);
+
+	RID nearest = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RID trace_rd = ao_shader.version_get_shader(ao_version, 0);
+	RID filter_rd = ao_shader.version_get_shader(ao_version, 1);
+
+	RD::Uniform u_tlas(RD::UNIFORM_TYPE_ACCELERATION_STRUCTURE, 0, tlas);
+	RD::Uniform u_depth(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ nearest, p_depth_texture }));
+	RD::Uniform u_traced_out(RD::UNIFORM_TYPE_IMAGE, 2, p_traced);
+	RD::ComputeListID cl = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(cl, ao_trace_pipeline);
+	rd->compute_list_bind_uniform_set(cl, uniform_set_cache->get_cache(trace_rd, 0, u_tlas, u_depth, u_traced_out), 0);
+	rd->compute_list_set_push_constant(cl, &pc, sizeof(PushConstant));
+	rd->compute_list_dispatch_threads(cl, htf.width, htf.height, 1);
+	rd->compute_list_end();
+
+	RD::Uniform u_traced(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ nearest, p_traced }));
+	RD::Uniform u_out(RD::UNIFORM_TYPE_IMAGE, 2, p_output);
+	cl = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(cl, ao_filter_pipeline);
+	rd->compute_list_bind_uniform_set(cl, uniform_set_cache->get_cache(filter_rd, 0, u_traced, u_depth, u_out), 0);
+	rd->compute_list_set_push_constant(cl, &pc, sizeof(PushConstant));
+	rd->compute_list_dispatch_threads(cl, tf.width, tf.height, 1);
 	rd->compute_list_end();
 }
 
