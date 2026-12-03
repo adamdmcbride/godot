@@ -2250,7 +2250,9 @@ RDD::PipelineID RenderingDeviceDriverMetal::render_pipeline_create(
 		desc->setVertexFunction(std::get<NS::SharedPtr<MTL::Function>>(function_or_err).get());
 	}
 
-	if (shader->frag) {
+	// Nothing reaches the fragment stage when rasterization is off; Metal also rejects a fragment function whose
+	// inputs a void vertex function (see disable_rasterization in the shader container) doesn't write.
+	if (shader->frag && !p_rasterization_state.discard_primitives) {
 		Result<NS::SharedPtr<MTL::Function>> function_or_err = _create_function(shader->frag.get(), MTLSTR("main0"), p_specialization_constants);
 		ERR_FAIL_COND_V(std::holds_alternative<Error>(function_or_err), PipelineID());
 		desc->setFragmentFunction(std::get<NS::SharedPtr<MTL::Function>>(function_or_err).get());
