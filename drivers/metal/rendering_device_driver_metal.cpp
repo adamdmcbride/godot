@@ -2754,6 +2754,15 @@ void RenderingDeviceDriverMetal::_copy_queue_copy_to_buffer(Span<uint8_t> p_src_
 	if (_copy_queue_buffer_available() < p_src_data.size()) {
 		_copy_queue_flush();
 	}
+	if (p_src_data.size() > copy_queue_buffer.buffer.get()->length()) {
+		// Larger than the scratch buffer (such as the argument buffer of a large bindless table): stage it in a buffer
+		// of its own, which the flush below waits on before it is released.
+		NS::SharedPtr<MTL::Buffer> staging = NS::TransferPtr(device->newBuffer(p_src_data.ptr(), p_src_data.size(), MTL::ResourceStorageModeShared | MTL::ResourceHazardTrackingModeUntracked));
+		ERR_FAIL_COND_MSG(!staging, "Failed to create a staging buffer for a large copy.");
+		_copy_queue_blit_encoder()->copyFromBuffer(staging.get(), 0, p_dst_buffer, p_dst_offset, p_src_data.size());
+		_copy_queue_flush();
+		return;
+	}
 
 	MTL::BlitCommandEncoder *blit_encoder = _copy_queue_blit_encoder();
 
